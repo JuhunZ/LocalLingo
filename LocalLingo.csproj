@@ -26,6 +26,8 @@
   <ItemGroup>
     <PackageReference Include="LLamaSharp" Version="0.30.0" />
     <PackageReference Include="LLamaSharp.Backend.Cpu" Version="0.30.0" />
+    <!-- CUDA 13：N 卡优先走它，prefill（首字前的 prompt 处理）比 Vulkan 快一截 -->
+    <PackageReference Include="LLamaSharp.Backend.Cuda13.Windows" Version="0.30.0" />
     <PackageReference Include="LLamaSharp.Backend.Vulkan.Windows" Version="0.30.0" />
     <PackageReference Include="PaddleOCRSharp" Version="6.2.0" />
     <!--
@@ -65,15 +67,45 @@
   </Target>
 
   <!--
-    Vulkan 版的 ggml.dll 依赖独立的 ggml-cpu.dll（做非矩阵运算的兜底），
-    但官方 Vulkan 后端包里没有带，从 CPU 后端的 avx2 目录复制一份过去。
+    GPU 后端目录里缺 ggml-cpu.dll：llama.dll 初始化时会到自身目录找它做非矩阵运算兜底，
+    而 LLamaSharp 的 Vulkan / CUDA 包都没带，从 CPU 后端的 avx2 目录复制一份过去。
   -->
-  <Target Name="CopyGgmlCpuForVulkan" AfterTargets="Build" Condition="Exists('$(OutDir)runtimes\win-x64\native\vulkan')">
-    <Copy SourceFiles="$(OutDir)runtimes\win-x64\native\avx2\ggml-cpu.dll" DestinationFolder="$(OutDir)runtimes\win-x64\native\vulkan" SkipUnchangedFiles="true" Condition="Exists('$(OutDir)runtimes\win-x64\native\avx2\ggml-cpu.dll')" />
+  <ItemGroup>
+    <GpuBackendDir Include="vulkan;cuda13;cuda12" />
+  </ItemGroup>
+
+  <!--
+    CUDA 后端只依赖 cublas64_13.dll（cudart 已静态链进 ggml-cuda.dll），
+    但 LLamaSharp 包里不带它，380 MB 也不适合进仓库。
+    把 cublas64_13.dll / cublasLt64_13.dll 放进 native\cuda13\，构建时复制到输出目录；
+    这两个文件不在时构建照常通过，运行时自动回落到 Vulkan。
+  -->
+  <ItemGroup>
+    <CudaRuntimeFile Include="native\cuda13\*.dll" />
+  </ItemGroup>
+
+  <Target Name="CopyGpuBackendDeps" AfterTargets="Build">
+    <ItemGroup>
+      <_GpuDir Include="@(GpuBackendDir->'$(OutDir)runtimes\win-x64\native\%(Identity)')" />
+    </ItemGroup>
+    <Copy SourceFiles="$(OutDir)runtimes\win-x64\native\avx2\ggml-cpu.dll" DestinationFolder="%(_GpuDir.Identity)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(OutDir)runtimes\win-x64\native\avx2\ggml-cpu.dll') and Exists('%(_GpuDir.Identity)')" />
+    <Copy SourceFiles="@(CudaRuntimeFile)" DestinationFolder="$(OutDir)runtimes\win-x64\native\cuda13"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(OutDir)runtimes\win-x64\native\cuda13')" />
   </Target>
 
-  <Target Name="CopyGgmlCpuForVulkanPublish" AfterTargets="Publish" Condition="Exists('$(PublishDir)runtimes\win-x64\native\vulkan')">
-    <Copy SourceFiles="$(PublishDir)runtimes\win-x64\native\avx2\ggml-cpu.dll" DestinationFolder="$(PublishDir)runtimes\win-x64\native\vulkan" SkipUnchangedFiles="true" Condition="Exists('$(PublishDir)runtimes\win-x64\native\avx2\ggml-cpu.dll')" />
+  <Target Name="CopyGpuBackendDepsPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <_GpuDirPublish Include="@(GpuBackendDir->'$(PublishDir)runtimes\win-x64\native\%(Identity)')" />
+    </ItemGroup>
+    <Copy SourceFiles="$(PublishDir)runtimes\win-x64\native\avx2\ggml-cpu.dll" DestinationFolder="%(_GpuDirPublish.Identity)"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(PublishDir)runtimes\win-x64\native\avx2\ggml-cpu.dll') and Exists('%(_GpuDirPublish.Identity)')" />
+    <Copy SourceFiles="@(CudaRuntimeFile)" DestinationFolder="$(PublishDir)runtimes\win-x64\native\cuda13"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(PublishDir)runtimes\win-x64\native\cuda13')" />
   </Target>
 
 </Project>

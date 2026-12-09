@@ -361,3 +361,5 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+# CUDA 运行时（cublas64_13 / cublasLt64_13，约 500 MB，从 nvidia-cublas 轮子解出来放这里）
+native/cuda13/*.dll

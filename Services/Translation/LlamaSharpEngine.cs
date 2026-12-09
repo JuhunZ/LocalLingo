@@ -59,6 +59,7 @@ public sealed class LlamaSharpEngine : ITranslationEngine
             var loaded = await Task.Run(() =>
             {
                 NativeBackend.Prepare(gpuLayers);
+                NativeLog.Capture(); // 抓加载期的原生日志，用来核对 GPU 到底有没有真的用上
 
                 var mp = new ModelParams(path)
                 {
@@ -71,6 +72,8 @@ public sealed class LlamaSharpEngine : ITranslationEngine
                 var weights = LLamaWeights.LoadFromFile(mp);
                 try
                 {
+                    NativeLog.Settle(gpuLayers);
+
                     // 先探测 GGUF 是否自带 chat 模板，再决定怎么构建执行器
                     var hasTemplate = true;
                     try

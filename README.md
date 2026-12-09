@@ -16,7 +16,7 @@
 - **流式输出**：边生成边显示，不必等整段生成完
 - **性能指标**：译文标题行显示首字延迟与生成速度（如「首字 1.51 s · 4.1 tok/s」），悬停可看 token 数与总耗时
 - **本地 GGUF 推理**：内置 llama.cpp（LLamaSharp），直接加载 `.gguf`，无需 Python / Ollama
-- **GPU 加速**：自带 Vulkan 后端，填好 GPU 层数就能用显卡跑（实测 7B 从 4 tok/s 提到 34 tok/s）
+- **GPU 加速**：自带 CUDA 13 与 Vulkan 两套后端，N 卡优先走 CUDA（实测 1.8B Q8 首字 47 ms / 78 tok/s，比 Vulkan 快 1.5 倍），没有 CUDA 运行时自动退到 Vulkan，再退 CPU
 - **接口模式**：也支持 OpenAI 兼容接口（llama-server / LM Studio / Ollama / vLLM），用 GPU 跑大模型更省事
 - **语言对**：16 种语言 + 自动识别；一键交换；识别到与目标语言相同会自动反向翻译
 - **朗读 / 复制**：调用系统 SAPI 离线朗读原文或译文，一键复制
@@ -87,20 +87,55 @@ dotnet build -c Release
 
 ## 性能与 GPU
 
-项目自带 **Vulkan GPU 后端**（17 MB，走显卡驱动自带的 Vulkan 运行时，无需装 CUDA Toolkit）。设置里把「GPU 层数」填成大于 0 的值（模型层数直接写在提示里，填 99 也可以）就会自动启用，重载模型后生效。
+项目带两套 GPU 后端，运行时按 **CUDA 13 → Vulkan → CPU** 的顺序挑第一个能用的，不需要手动选：
 
-实测同一台机器、同一模型（Hy-MT2-7B Q4_K_M）：
+| 后端 | 体积 | 依赖 | 说明 |
+| --- | --- | --- | --- |
+| CUDA 13 | 135 MB + cublas 485 MB | `cublas64_13.dll` / `cublasLt64_13.dll` | N 卡首选，prefill 用 cuBLAS，首字最快 |
+| Vulkan | 54 MB | 显卡驱动自带的 `vulkan-1.dll` | 免装 CUDA，任何显卡都能跑 |
+| CPU | 5 MB | 无 | AVX2 / AVX512 自动选 |
 
-| | 首字延迟 | 生成速度 |
-| --- | --- | --- |
-| CPU（AVX2，8 线程） | ≈ 1.5 s | ≈ 4 tok/s |
-| Vulkan GPU（RTX 4060） | ≈ 0.5–1.0 s | ≈ 34 tok/s |
+设置里把「GPU 层数」填成大于 0 的值（模型层数写在提示里，填 99 也行）就会启用 GPU，重载模型后生效。
+
+**cublas 怎么来**：LLamaSharp 的 CUDA 包里不含 cublas（500 MB，不适合塞进 NuGet 包）。从 `nvidia-cublas` 的 Windows 轮子里解出来就行，不需要装整个 CUDA Toolkit：
+
+```bash
+pip download nvidia-cublas --no-deps -d cublas --platform win_amd64
+unzip -j cublas/*.whl "nvidia/cu13/bin/x86_64/cublas64_13.dll" \
+                      "nvidia/cu13/bin/x86_64/cublasLt64_13.dll" -d native/cuda13
+dotnet build -c Release
+```
+
+构建时会把 `native/cuda13/*.dll` 复制到 `runtimes/win-x64/native/cuda13/`，和 `ggml-cuda.dll` 放在一起。没有这两个 dll 也能编译运行，只是会自动退到 Vulkan。`native/cuda13/*.dll` 已在 `.gitignore` 里，别提交进仓库。
+
+实测同一台机器、同一模型（Hy-MT2-1.8B-Q8_0，32 层全 offload，RTX 4060 8 GB）：
+
+| 后端 | 短句首字 | 短句解码 | 长文（约 350 token）首字 | 长文解码 | 一次短句翻译端到端 |
+| --- | --- | --- | --- | --- | --- |
+| CUDA 13 | 47 ms | 78–81 tok/s | 76–83 ms | 77 tok/s | 0.62 s |
+| Vulkan | 304–320 ms | 70–72 tok/s | 400–550 ms | 67–69 tok/s | 0.96 s |
+| CPU（AVX2，8 线程） | ≈ 1.5 s | ≈ 4 tok/s | — | — | — |
+
+结论：**decode 两边差不多**（1.8B Q8 已经贴着显存带宽墙，约 7 GB/s 的量级谁都跑不动更快），**差距全在 prefill**——CUDA 的首字延迟是 Vulkan 的 1/5，翻长段落时尤其明显。7B 模型上 CUDA 的优势会更大一些（Vulkan 的 7B prefill 更吃力）。
+
+自己验证：
+
+```bash
+# 默认后端（会自动选 CUDA 13）
+LocalLingo.exe --bench
+
+# 强制指定后端再跑一次，做对比
+set LOCALLINGO_BACKEND=vulkan && LocalLingo.exe --bench
+set LOCALLINGO_BACKEND=cpu    && LocalLingo.exe --bench
+```
+
+结果写到 `%AppData%\LocalLingo\bench.log`：后端名、加载耗时、短句和长文各跑几轮的首字延迟与 tok/s。走的是和正式翻译完全相同的代码路径（同一个 `LlamaSharpEngine`），不是另写一套基准。
 
 注意事项：
 
 - CPU / GPU 后端不能在同一个进程里切换，**改完 GPU 层数保存时会提示重启**；选「否」则下次启动生效。
 - 显存吃紧时把层数填一半左右（例如 16/32），剩下的留在内存里跑。
-- 想要更高速度可以换 CUDA 后端：`dotnet add package LLamaSharp.Backend.Cuda12.Windows --version 0.30.0`，需要本机装 CUDA 12 运行时（`cublas64_12.dll`）；程序会优先选 CUDA，再退到 Vulkan，最后才是 CPU。
+- `LOCALLINGO_BACKEND` 只影响当前进程，正式使用不用设；想固定用 Vulkan 可以把它写进快捷方式的环境变量。
 - 也可以用接口模式接 llama-server / LM Studio / Ollama 的本地服务（见下）。
 
 ## 内存占用
@@ -160,6 +195,7 @@ Views/             MainWindow（浮窗）/ SettingsWindow / HistoryWindow / Scre
 Themes/Dark.xaml   深色样式表
 ocr/               PaddleOCR 原生库（构建时从根目录移进来，隔离掉它的旧版 VC 运行时）
 inference/         OCR 模型（PP-OCRv6 tiny / small）
+native/cuda13/     cublas 运行时（可选，约 485 MB，构建时复制到 cuda13 后端目录）
 ```
 
 ## 常见问题
@@ -205,6 +241,16 @@ Windows 剪贴板是全局独占资源。早期版本走 WPF 的 `Clipboard` API
 
 **翻译很慢**
 7B 模型在 CPU 上就是慢。改用接口模式接 GPU 服务，或换 3B / 0.5B 的小模型。
+
+**有 N 卡，但状态栏显示的是 Vulkan 而不是 CUDA**
+按顺序排查：
+
+1. `runtimes/win-x64/native/cuda13/` 里有没有 `cublas64_13.dll` 和 `cublasLt64_13.dll`（约 485 MB）。没有就按上面「cublas 怎么来」解一份进去，或者重新 `dotnet build`（构建会把 `native/cuda13/` 复制过去）。
+2. 驱动太老。CUDA 13 需要 NVIDIA 驱动 580 以上（`nvidia-smi` 第一行能看到版本号）。
+3. 想确认是不是真的在跑 CUDA，看 `%AppData%\LocalLingo\bench.log` 第一行的后端名，或者直接 `LocalLingo.exe --bench`。
+
+**`--bench` 里长文首字比短句还慢**
+正常。首字延迟包含 prefill，prompt 越长越慢；同一后端下比较短句/长文的首字才有意义，跨后端比 decode 看 tok/s。
 
 **译文里出现多余解释**
 说明模型不是翻译专用模型。用混元 MT 系列，或把设置里的温度降到 0.1–0.2。

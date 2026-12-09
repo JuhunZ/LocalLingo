@@ -30,7 +30,7 @@ public partial class App : Application
             // 开机自启（--silent）时别弹窗，直接退出
             if (!silent)
             {
-                MessageBox.Show("LocalLingo 已经在后台运行了 —— 点任务栏托盘图标就能把窗口叫出来。", "LocalLingo", MessageBoxButton.OK, MessageBoxImage.Information);
+                // MessageBox.Show("LocalLingo 已经在后台运行了 —— 点任务栏托盘图标就能把窗口叫出来。", "LocalLingo", MessageBoxButton.OK, MessageBoxImage.Information);
             }
 
             Shutdown();
@@ -48,6 +48,12 @@ public partial class App : Application
         if (e.Args.Any(a => a.Equals("--selftest", StringComparison.OrdinalIgnoreCase)))
         {
             _ = RunSelfTestAsync();
+            return;
+        }
+
+        if (e.Args.Any(a => a.Equals("--bench", StringComparison.OrdinalIgnoreCase)))
+        {
+            _ = RunBenchAsync();
             return;
         }
 
@@ -153,6 +159,84 @@ public partial class App : Application
         }
 
         Current.Dispatcher.Invoke(() => Current.Shutdown());
+    }
+
+    /// <summary>
+    /// 后端压测：走和正式翻译完全相同的路径（NativeBackend → LlamaSharpEngine → 流式出词），
+    /// 跑同一段固定文本三次，把后端、加载耗时、首字延迟、生成速度写到 bench.log。
+    /// 换后端对比：设置环境变量 LOCALLINGO_BACKEND=vulkan / cuda13 / cpu 再跑一次。
+    /// </summary>
+    private static async Task RunBenchAsync()
+    {
+        var log = Path.Combine(SettingsService.DataDirectory, "bench.log");
+        Directory.CreateDirectory(SettingsService.DataDirectory);
+        File.WriteAllText(log, "");
+
+        static void Write(string path, string line) =>
+            File.AppendAllText(path, line + Environment.NewLine);
+
+        const string sample =
+            "The quick brown fox jumps over the lazy dog, but the real test of a translation engine is " +
+            "whether it keeps the tone, the line breaks and the terminology of a technical document intact " +
+            "while still sounding natural to a native speaker.";
+
+        try
+        {
+            var settings = Settings;
+            var engine = new LlamaSharpEngine(settings);
+            var prompt = PromptBuilder.UserPrompt(LanguageCatalog.PromptName(settings.TargetLanguage), sample);
+
+            var loadWatch = System.Diagnostics.Stopwatch.StartNew();
+            await engine.EnsureReadyAsync(null, CancellationToken.None);
+            loadWatch.Stop();
+
+            Write(log, $"后端      : {(string.IsNullOrEmpty(NativeBackend.Label) ? "未知" : NativeBackend.Label)}");
+            Write(log, $"模型      : {Path.GetFileName(settings.ModelPath)} · GPU 层数 {settings.GpuLayerCount}");
+            Write(log, $"加载耗时  : {loadWatch.ElapsedMilliseconds} ms");
+            Write(log, "");
+
+            for (var round = 1; round <= 3; round++)
+            {
+                await BenchOnceAsync(engine, prompt, $"短句 {round}");
+            }
+
+            // 长文（约 300 token）：prefill 的差距在这一档才看得出来
+            var longText = string.Join(" ", Enumerable.Repeat(sample, 6));
+            var longPrompt = PromptBuilder.UserPrompt(LanguageCatalog.PromptName(settings.TargetLanguage), longText);
+            for (var round = 1; round <= 2; round++)
+            {
+                await BenchOnceAsync(engine, longPrompt, $"长文 {round}");
+            }
+
+            engine.Dispose();
+            Write(log, "");
+            Write(log, "RESULT: PASS");
+        }
+        catch (Exception ex)
+        {
+            Write(log, "RESULT: FAIL " + ex);
+        }
+
+        Current.Dispatcher.Invoke(() => Current.Shutdown());
+
+        async Task BenchOnceAsync(ITranslationEngine target, string input, string label)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var tokens = 0;
+            long firstTokenMs = 0;
+
+            await target.TranslateAsync(input, _ =>
+            {
+                if (tokens++ == 0) firstTokenMs = watch.ElapsedMilliseconds;
+            }, CancellationToken.None);
+
+            watch.Stop();
+            var total = watch.ElapsedMilliseconds;
+            var span = Math.Max(0.05, (total - firstTokenMs) / 1000.0);
+            var speed = tokens > 0 ? tokens / span : 0;
+
+            Write(log, $"{label}   : 首字 {firstTokenMs} ms · {tokens} tokens · 总耗时 {total} ms · {speed:0.0} tok/s");
+        }
     }
 
     private static void TrimWorkingSet() => MemoryTrimmer.Trim();
