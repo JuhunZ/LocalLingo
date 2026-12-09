@@ -49,10 +49,13 @@ public partial class SettingsWindow : Window
         ApiKeyBox.Text = settings.ApiKey;
 
         HotkeyBox.Text = settings.Hotkey;
+        ScreenshotHotkeyBox.Text = settings.ScreenshotHotkey;
+        SelectionHotkeyBox.Text = settings.SelectionHotkey;
 
         TopmostCheck.IsChecked = settings.AlwaysOnTop;
         HideOnBlurCheck.IsChecked = settings.HideOnBlur;
         AutoCopyCheck.IsChecked = settings.AutoCopyResult;
+        OcrFastCheck.IsChecked = settings.OcrFastMode;
         AutoStartCheck.IsChecked = settings.AutoStart;
 
         UpdateEngineButtons();
@@ -197,7 +200,16 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void HotkeyBox_PreviewKeyDown(object sender, KeyEventArgs e)
+    private void HotkeyBox_PreviewKeyDown(object sender, KeyEventArgs e) =>
+        CaptureHotkey(HotkeyBox, HotkeyHint, e, "呼出或收起翻译窗口");
+
+    private void ScreenshotHotkeyBox_PreviewKeyDown(object sender, KeyEventArgs e) =>
+        CaptureHotkey(ScreenshotHotkeyBox, ScreenshotHotkeyHint, e, "进入截图识别");
+
+    private void SelectionHotkeyBox_PreviewKeyDown(object sender, KeyEventArgs e) =>
+        CaptureHotkey(SelectionHotkeyBox, SelectionHotkeyHint, e, "抓取选中的文字并翻译");
+
+    private static void CaptureHotkey(TextBox box, TextBlock hint, KeyEventArgs e, string action)
     {
         e.Handled = true;
 
@@ -213,7 +225,7 @@ public partial class SettingsWindow : Window
         var modifiers = Keyboard.Modifiers;
         if (modifiers == ModifierKeys.None)
         {
-            HotkeyHint.Text = "快捷键至少要带一个修饰键（Alt / Ctrl / Shift / Win）。";
+            hint.Text = "快捷键至少要带一个修饰键（Alt / Ctrl / Shift / Win）。";
             return;
         }
 
@@ -224,8 +236,8 @@ public partial class SettingsWindow : Window
         if (modifiers.HasFlag(ModifierKeys.Windows)) builder.Append("Win+");
         builder.Append(KeyName(key));
 
-        HotkeyBox.Text = builder.ToString();
-        HotkeyHint.Text = $"按 {builder} 呼出或收起翻译窗口。回车立即翻译，Shift+回车换行，Esc 收起。";
+        box.Text = builder.ToString();
+        hint.Text = $"按 {builder} {action}。";
     }
 
     private static string KeyName(Key key) => key switch
@@ -254,10 +266,21 @@ public partial class SettingsWindow : Window
             _settings.Hotkey = HotkeyBox.Text.Trim();
         }
 
+        if (HotkeyService.TryParse(ScreenshotHotkeyBox.Text.Trim(), out _, out _))
+        {
+            _settings.ScreenshotHotkey = ScreenshotHotkeyBox.Text.Trim();
+        }
+
+        if (HotkeyService.TryParse(SelectionHotkeyBox.Text.Trim(), out _, out _))
+        {
+            _settings.SelectionHotkey = SelectionHotkeyBox.Text.Trim();
+        }
+
 
         _settings.AlwaysOnTop = TopmostCheck.IsChecked == true;
         _settings.HideOnBlur = HideOnBlurCheck.IsChecked == true;
         _settings.AutoCopyResult = AutoCopyCheck.IsChecked == true;
+        _settings.OcrFastMode = OcrFastCheck.IsChecked == true;
         _settings.AutoStart = AutoStartCheck.IsChecked == true;
 
         try

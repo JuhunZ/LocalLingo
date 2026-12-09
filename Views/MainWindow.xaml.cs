@@ -22,10 +22,18 @@ public partial class MainWindow : Window
     private readonly object _bufferLock = new();
     private readonly HotkeyService _hotkey = new();
     private readonly SpeechService _speech = new();
+    private HistoryWindow? _historyWindow;
+    private HotkeyService.Slot? _translateSlot;
+    private HotkeyService.Slot? _screenshotSlot;
+    private HotkeyService.Slot? _selectionSlot;
+    private bool _screenshotBusy;
+    private bool _selectionBusy;
 
     private CancellationTokenSource? _cts;
     private int _generation;
     private int _flushed;
+    private bool _pendingClear;
+    private string _lastResultHeader = "";
     private string _lastRequestText = "";
     private string _lastResult = "";
     private bool _exiting;
@@ -47,7 +55,7 @@ public partial class MainWindow : Window
             SetStatus(null);
         };
 
-        _hotkey.Pressed += ToggleWindow;
+        SetupClipboardCommands();
 
         Loaded += OnLoaded;
         Closing += OnClosing;
@@ -129,9 +137,12 @@ public partial class MainWindow : Window
 
     private void ToggleWindow()
     {
+        if (_screenshotBusy) return;
+
         if (IsVisible && IsActive)
         {
             Hide();
+            _historyWindow?.Hide();
             return;
         }
 
@@ -145,24 +156,176 @@ public partial class MainWindow : Window
         Top = work.Top + Math.Max(40, work.Height * 0.2);
     }
 
-    private void ApplyTopmost() => Topmost = _settings.AlwaysOnTop;
+    private void ApplyTopmost()
+    {
+        Topmost = _settings.AlwaysOnTop;
+
+        if (_historyWindow != null) _historyWindow.Topmost = Topmost;
+    }
 
     private void ReloadHotkey()
     {
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
 
-        if (_hotkey.Register(hwnd, _settings.Hotkey))
+        if (_translateSlot != null) _hotkey.Unregister(_translateSlot);
+        if (_screenshotSlot != null) _hotkey.Unregister(_screenshotSlot);
+        if (_selectionSlot != null) _hotkey.Unregister(_selectionSlot);
+
+        _translateSlot = _hotkey.Register(hwnd, _settings.Hotkey, ToggleWindow);
+        _screenshotSlot = _hotkey.Register(hwnd, _settings.ScreenshotHotkey, StartScreenshotTranslate);
+        _selectionSlot = _hotkey.Register(hwnd, _settings.SelectionHotkey, StartSelectionTranslate);
+
+        var failed = new List<string>();
+
+        if (!_translateSlot.Registered) failed.Add($"呼出 {_settings.Hotkey}");
+        if (!_screenshotSlot.Registered) failed.Add($"截图 {_settings.ScreenshotHotkey}");
+        if (!_selectionSlot.Registered) failed.Add($"划词 {_settings.SelectionHotkey}");
+
+        SetStatus(failed.Count == 0
+            ? null
+            : $"快捷键 {string.Join("、", failed)} 注册失败，可能被其它程序占用了，去设置里换一个吧。", isError: true);
+    }
+
+    // ================= 截图翻译 =================
+
+    /// <summary>Alt+W：隐藏自己 → 全屏选区 → PaddleOCR → 填到输入框并翻译。</summary>
+    private async void StartScreenshotTranslate()
+    {
+        if (_screenshotBusy) return;
+
+        _screenshotBusy = true;
+
+        try
         {
-            SetStatus(null);
+            Hide();
+            _historyWindow?.Hide();
+
+            // 等窗口真正从屏幕上消失，否则会把自己截进去
+            await Task.Delay(180);
+
+            // 用户框选的这几秒顺手把 OCR 模型加载好，省掉第一次识别那 3 秒等待
+            _ = App.Ocr.WarmUpAsync();
+
+            var window = new ScreenshotWindow();
+            var confirmed = window.ShowDialog() == true;
+            var image = window.Result;
+
+            ShowAndFocus(selectAll: false);
+
+            if (!confirmed || image == null) return;
+
+            SetStatus("正在识别截图文字…");
+
+            using (image)
+            {
+                var text = await App.Ocr.RecognizeAsync(image);
+
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    SetStatus("没识别到文字，换个区域再试一次", isError: true);
+                    return;
+                }
+
+                InputBox.Text = text.Trim();
+                InputBox.CaretIndex = InputBox.Text.Length;
+            }
+
+            SetStatus("截图已识别");
+            _ = TranslateAsync(force: true);
         }
-        else
+        catch (Exception ex)
         {
-            SetStatus($"快捷键 {_settings.Hotkey} 注册失败，可能被其它程序占用了，去设置里换一个吧。", isError: true);
+            SetStatus("截图识别失败：" + ex.Message, isError: true);
+        }
+        finally
+        {
+            _screenshotBusy = false;
+        }
+    }
+
+    // ================= 划词翻译 =================
+
+    /// <summary>Alt+E：模拟 Ctrl+C 抓前台窗口的选中文字，读完还原剪贴板，再填进主窗口翻译。</summary>
+    private async void StartSelectionTranslate()
+    {
+        if (_selectionBusy || _screenshotBusy) return;
+
+        _selectionBusy = true;
+
+        try
+        {
+            var attempt = await SelectionService.CaptureAsync(TimeSpan.FromMilliseconds(700));
+
+            ShowAndFocus(selectAll: false);
+
+            if (!attempt.Succeeded)
+            {
+                if (attempt.ForegroundElevated)
+                {
+                    var title = attempt.ForegroundTitle.Length > 26
+                        ? attempt.ForegroundTitle[..26] + "…"
+                        : attempt.ForegroundTitle;
+
+                    SetStatus($"「{title}」以管理员权限运行，Windows 不允许普通权限程序向它发送按键。用管理员身份重启 LocalLingo 才能取词（顶部「译」图标 → 以管理员身份重启）。", isError: true);
+                }
+                else
+                {
+                    SetStatus("没抓到选中的文字：先在别的窗口里选中要翻的内容，再按快捷键", isError: true);
+                }
+
+                return;
+            }
+
+            InputBox.Text = attempt.Text!;
+            InputBox.CaretIndex = InputBox.Text.Length;
+            _ = TranslateAsync(force: true);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("划词取词失败：" + ex.Message, isError: true);
+        }
+        finally
+        {
+            _selectionBusy = false;
         }
     }
 
     // ================= 输入 / 触发翻译 =================
+
+    /// <summary>
+    /// WPF 文本框的剪切/复制默认走 OLE（System.Windows.Clipboard），
+    /// 本程序曾因 OleFlushClipboard 失败把剪贴板开在自己进程里，之后复制剪切全部失效。
+    /// 这里把 Cut / Copy 命令换成 ClipboardService 的 Win32 写入，
+    /// Ctrl+X、Shift+Delete、右键菜单「剪切」三个入口一起生效。
+    /// </summary>
+    private void SetupClipboardCommands()
+    {
+        CommandManager.AddPreviewExecutedHandler(InputBox, OnTextEditorCommand);
+        CommandManager.AddPreviewExecutedHandler(ResultBox, OnTextEditorCommand);
+    }
+
+    private void OnTextEditorCommand(object sender, ExecutedRoutedEventArgs e)
+    {
+        var isCut = e.Command == ApplicationCommands.Cut;
+        if (!isCut && e.Command != ApplicationCommands.Copy) return;
+        if (sender is not TextBox box) return;
+
+        // 无论成功与否都拦下，避免回落到会出问题的 OLE 实现
+        e.Handled = true;
+
+        if (box.SelectionLength == 0) return;
+        if (isCut && box.IsReadOnly) return;
+
+        if (!ClipboardService.TrySetText(box.SelectedText))
+        {
+            SetStatus($"{(isCut ? "剪切" : "复制")}失败：剪贴板正被其它程序占用（{ClipboardService.DescribeOwner()}），稍后再试",
+                isError: true);
+            return;
+        }
+
+        if (isCut) box.SelectedText = "";
+    }
 
     private void InputBox_TextChanged(object sender, TextChangedEventArgs e)
     {
@@ -176,17 +339,24 @@ public partial class MainWindow : Window
             return;
         }
 
-        // 输入内容变了，旧的译文就不再对应，先收起，等回车/粘贴再翻译
-        if (text != _lastRequestText) HideStaleResult();
+        // 输入内容变了：上次的译文先留着，等新结果开始返回再替换
+        if (text != _lastRequestText)
+        {
+            MarkStaleResult();
+        }
+        else if (_lastResultHeader.Length > 0 && ResultCard.Visibility == Visibility.Visible)
+        {
+            // 改回原文时标题也跟着恢复
+            ResultHeader.Text = _lastResultHeader;
+        }
     }
 
-    private void HideStaleResult()
+    /// <summary>输入已改动、但还没拿到新译文：只改标题，不隐藏、不清空上一次的结果。</summary>
+    private void MarkStaleResult()
     {
         if (ResultCard.Visibility != Visibility.Visible) return;
 
-        ResultCard.Visibility = Visibility.Collapsed;
-        ResultStats.Visibility = Visibility.Collapsed;
-        _lastResult = "";
+        ResultHeader.Text = "上一次的译文";
     }
 
     /// <summary>检测到粘贴（含右键粘贴、拖放文本）就翻译。</summary>
@@ -244,7 +414,10 @@ public partial class MainWindow : Window
         ResultHeader.Text = "翻译中…";
         ResultStats.Text = string.Empty;
         ResultStats.Visibility = Visibility.Collapsed;
-        ResultBox.Text = string.Empty;
+
+        // 上一次的译文继续摆在下面，等新结果第一个 token 到达时才替换（见 FlushBuffer）
+        _pendingClear = ResultBox.Text.Length > 0;
+        ResultBox.Opacity = _pendingClear ? 0.55 : 1;
         _flushed = 0;
         lock (_bufferLock) _buffer.Clear();
         SetStatus(null);
@@ -273,8 +446,11 @@ public partial class MainWindow : Window
 
             FlushBuffer();
             ResultBox.Text = result.Text;
+            ResultBox.Opacity = 1;
+            _pendingClear = false;
             _lastResult = result.Text;
-            ResultHeader.Text = $"译文 · {LanguageCatalog.Display(result.TargetLanguage)}";
+            _lastResultHeader = $"译文 · {LanguageCatalog.Display(result.TargetLanguage)}";
+            ResultHeader.Text = _lastResultHeader;
             ShowStats(result.Stats);
             SetStatus(null);
 
@@ -296,8 +472,11 @@ public partial class MainWindow : Window
         {
             if (generation != _generation) return;
 
-            ResultHeader.Text = "翻译失败";
-            ResultBox.Text = string.Empty;
+            // 失败时同样不清空：还没开始出字就还是上次的译文，已经出到一半就标中断
+            ResultBox.Opacity = 1;
+            ResultHeader.Text = _pendingClear
+                ? "翻译失败 · 下方为上一次的译文"
+                : "翻译失败 · 输出已中断";
             SetStatus(ex.Message, isError: true);
         }
         finally
@@ -329,6 +508,14 @@ public partial class MainWindow : Window
 
         if (full.Length <= _flushed) return;
 
+        // 新结果真的来了，这一刻才把上一次的译文换掉，避免中间闪白
+        if (_pendingClear)
+        {
+            ResultBox.Text = string.Empty;
+            ResultBox.Opacity = 1;
+            _pendingClear = false;
+        }
+
         ResultBox.AppendText(full[_flushed..]);
         _flushed = full.Length;
     }
@@ -337,7 +524,10 @@ public partial class MainWindow : Window
     {
         _lastRequestText = "";
         _lastResult = "";
+        _lastResultHeader = "";
+        _pendingClear = false;
         ResultBox.Text = string.Empty;
+        ResultBox.Opacity = 1;
         ResultStats.Text = string.Empty;
         ResultStats.Visibility = Visibility.Collapsed;
         ResultCard.Visibility = Visibility.Collapsed;
@@ -471,22 +661,62 @@ public partial class MainWindow : Window
 
     private void HistoryButton_Click(object sender, RoutedEventArgs e)
     {
-        var window = new HistoryWindow { Owner = this };
-        if (window.ShowDialog() == true && !string.IsNullOrEmpty(window.SelectedItem?.Source))
+        // 已经开着就前置，不重复创建
+        if (_historyWindow != null)
         {
-            InputBox.Text = window.SelectedItem!.Source;
+            if (_historyWindow.WindowState == WindowState.Minimized) _historyWindow.WindowState = WindowState.Normal;
 
-            _settings.SourceLanguage = window.SelectedItem.SourceLanguage;
-            _settings.TargetLanguage = window.SelectedItem.TargetLanguage;
+            _historyWindow.Show();
+            _historyWindow.Activate();
+            return;
+        }
+
+        // 非模态：历史窗口开着的时候，主窗口照样能输入、粘贴、翻译
+        var window = new HistoryWindow { Owner = this, Topmost = Topmost };
+
+        window.ItemActivated += item =>
+        {
+            InputBox.Text = item.Source;
+
+            _settings.SourceLanguage = item.SourceLanguage;
+            _settings.TargetLanguage = item.TargetLanguage;
             UpdateLanguageLabels();
 
+            ShowAndFocus();
             _ = TranslateAsync(force: true);
-        }
+        };
+        window.Closed += (_, _) => _historyWindow = null;
+
+        PositionHistoryWindow(window);
+        _historyWindow = window;
+        window.Show();
     }
 
-    private void EngineBar_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    /// <summary>把历史窗口摆在主窗口旁边，避免盖住输入框和译文。</summary>
+    private void PositionHistoryWindow(Window window)
     {
-        ShowMenu(EngineBar, new List<MenuItem>
+        var work = ScreenHelper.GetCursorWorkArea(this);
+        const double gap = 10;
+
+        // 优先贴右侧
+        var left = Left + Width + gap;
+
+        // 右边放不下翻到左侧
+        if (left + window.Width > work.Right - gap) left = Left - window.Width - gap;
+
+        // 左右都摆不下（窄屏 / 主窗口很宽）就与主窗口居中对齐
+        if (left < work.Left + gap) left = Math.Max(work.Left + gap, Left + (Width - window.Width) / 2);
+
+        var maxTop = Math.Max(work.Top + gap, work.Top + work.Height - window.Height - gap);
+        var top = Math.Min(Math.Max(Top, work.Top + gap), maxTop);
+
+        window.Left = left;
+        window.Top = top;
+    }
+
+    private void EngineButton_Click(object sender, RoutedEventArgs e)
+    {
+        ShowMenu(EngineButton, new List<MenuItem>
         {
             new("设置模型…", false, () => SettingsButton_Click(sender, new RoutedEventArgs())),
             new("重新加载模型", false, () =>
@@ -496,8 +726,35 @@ public partial class MainWindow : Window
                 _ = TranslateAsync(force: true);
             }),
             new("翻译历史", false, () => HistoryButton_Click(sender, new RoutedEventArgs())),
+            new("以管理员身份重启", false, RestartAsAdministrator),
             new("退出 LocalLingo", false, ExitApplication)
         });
+    }
+
+    /// <summary>以管理员身份重启：划词取词需要能向高权限窗口注入按键。</summary>
+    private void RestartAsAdministrator()
+    {
+        try
+        {
+            var path = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(path))
+            {
+                SetStatus("找不到程序路径，无法自动重启", isError: true);
+                return;
+            }
+
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path)
+            {
+                UseShellExecute = true,
+                Verb = "runas"
+            });
+
+            App.Quit();
+        }
+        catch (Exception ex)
+        {
+            SetStatus("提权重启失败（可能取消了 UAC 授权）：" + ex.Message, isError: true);
+        }
     }
 
     private void ExitApplication() => App.Quit();
@@ -567,6 +824,7 @@ public partial class MainWindow : Window
         _settings = settings;
         App.Settings = settings;
         App.Translator.ApplySettings(settings);
+        App.Ocr.ApplyMode(settings.OcrFastMode);
 
         if (settings.Engine == EngineKind.OpenAiCompatible)
         {
@@ -623,10 +881,12 @@ public partial class MainWindow : Window
             ? _settings.ModelDisplayName
             : $"{_settings.ServerModel} · {ShortenUrl(_settings.ServerUrl)}";
 
-        EngineText.Text = $"{prefix} · {detail}";
-        EngineText.ToolTip = _settings.Engine == EngineKind.Embedded
+        var source = _settings.Engine == EngineKind.Embedded
             ? string.IsNullOrWhiteSpace(_settings.ModelPath) ? "尚未选择 GGUF 模型" : _settings.ModelPath
             : _settings.ServerUrl;
+
+        // 引擎条已经收进顶栏的小图标里，完整信息放到 ToolTip
+        EngineButton.ToolTip = $"引擎：{prefix} · {detail}{Environment.NewLine}{source}{Environment.NewLine}点击可切换模型 / 重新加载";
     }
 
     private static string ShortenUrl(string url)

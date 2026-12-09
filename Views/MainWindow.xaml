@@ -9,7 +9,7 @@
         Background="Transparent"
         ResizeMode="NoResize"
         ShowInTaskbar="False"
-        Topmost="True"
+        Topmost="False"
         WindowStartupLocation="Manual"
         FontFamily="{StaticResource UiFont}"
         TextOptions.TextFormattingMode="Display"
@@ -28,14 +28,35 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- ===== 顶栏：图钉 / 历史 / 设置 ===== -->
+            <!-- ===== 顶栏：图钉 / 引擎 / 历史 / 设置 ===== -->
             <Grid Grid.Row="0" Height="26" Background="Transparent"
                   MouseLeftButtonDown="TopBar_MouseLeftButtonDown">
-                <Button x:Name="PinButton" Style="{StaticResource ToggleIconButton}" Content="&#xE840;"
-                        HorizontalAlignment="Left" ToolTip="窗口置顶" Click="PinButton_Click" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center">
+                    <Button x:Name="PinButton" Style="{StaticResource ToggleIconButton}" Content="&#xE840;"
+                            ToolTip="窗口置顶" Click="PinButton_Click" />
+
+                    <Button x:Name="EngineButton" Width="24" Height="24" Margin="6,0,0,0"
+                            VerticalAlignment="Center" Cursor="Hand" Focusable="False" ToolTip="引擎 / 模型"
+                            Click="EngineButton_Click">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Bd" Width="20" Height="20" CornerRadius="6"
+                                        Background="{StaticResource AccentBrush}">
+                                    <TextBlock Text="译" FontSize="11" FontWeight="Bold" Foreground="#FF0C1A12"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Bd" Property="Opacity" Value="0.8" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
+                </StackPanel>
+
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button Style="{StaticResource IconButton}" Content="&#xE81C;" ToolTip="翻译历史"
                             Click="HistoryButton_Click" />
@@ -79,7 +100,7 @@
 
             <!-- ===== 语言条 ===== -->
             <Border Grid.Row="2" Background="{StaticResource CardBrush}" CornerRadius="10"
-                    Height="46" Margin="0,8,0,0">
+                    Height="40" Margin="0,8,0,0">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -147,25 +168,6 @@
             <TextBlock x:Name="StatusText" Grid.Row="4" Text="" Margin="2,8,2,0" FontSize="11.5"
                        TextWrapping="Wrap" Visibility="Collapsed"
                        Foreground="{StaticResource TextMutedBrush}" />
-
-            <!-- ===== 底部：当前引擎 ===== -->
-            <Border x:Name="EngineBar" Grid.Row="5" Background="{StaticResource CardBrush}" CornerRadius="10"
-                    Padding="10,7" Margin="0,8,0,0" Cursor="Hand" MouseLeftButtonUp="EngineBar_MouseLeftButtonUp">
-                <Grid>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="20" Height="20" CornerRadius="6" Background="{StaticResource AccentBrush}">
-                            <TextBlock Text="译" FontSize="11" FontWeight="Bold" Foreground="#FF0C1A12"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <TextBlock x:Name="EngineText" Text="本地模型" Margin="8,0,0,0" FontSize="12.5"
-                                   VerticalAlignment="Center" Foreground="{StaticResource TextSecondaryBrush}"
-                                   TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
-                    <TextBlock Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="10"
-                               HorizontalAlignment="Right" VerticalAlignment="Center"
-                               Foreground="{StaticResource TextMutedBrush}" />
-                </Grid>
-            </Border>
 
             <!-- ===== 弹出菜单 ===== -->
             <Popup x:Name="MenuPopup" StaysOpen="False" AllowsTransparency="True" Placement="Bottom"

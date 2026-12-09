@@ -115,6 +115,9 @@ public sealed class LlamaSharpEngine : ITranslationEngine
             _templateAvailable = loaded.hasTemplate;
             _signature = signature;
 
+            // 权重已经进显存，mmap 读过的模型文件页可以还给系统了（实测能省 400 MB 左右）
+            MemoryTrimmer.Trim();
+
             var backend = string.IsNullOrEmpty(NativeBackend.Label) ? "llama.cpp" : NativeBackend.Label;
             var gpuNote = gpuLayers > 0 && !NativeBackend.IsGpu ? "（GPU 后端不可用，已用 CPU）" : "";
 

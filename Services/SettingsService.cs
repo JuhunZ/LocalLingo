@@ -54,7 +54,9 @@ public static class SettingsService
 
     private static void Normalize(AppSettings s)
     {
-        if (string.IsNullOrWhiteSpace(s.Hotkey)) s.Hotkey = "Alt+W";
+        if (string.IsNullOrWhiteSpace(s.Hotkey)) s.Hotkey = "Alt+Q";
+        if (string.IsNullOrWhiteSpace(s.ScreenshotHotkey)) s.ScreenshotHotkey = "Alt+W";
+        if (string.IsNullOrWhiteSpace(s.SelectionHotkey)) s.SelectionHotkey = "Alt+1";
         if (s.ContextSize < 512) s.ContextSize = 2048;
         if (s.MaxTokens < 32) s.MaxTokens = 256;
         if (s.GpuLayerCount is < 0 or > 999) s.GpuLayerCount = Math.Clamp(s.GpuLayerCount, 0, 999);

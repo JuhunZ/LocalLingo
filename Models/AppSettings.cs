@@ -30,10 +30,14 @@ public sealed class AppSettings
     public string ApiKey { get; set; } = "";
 
     // ---- 交互 ----
-    public string Hotkey { get; set; } = "Alt+W";
+    public string Hotkey { get; set; } = "Alt+Q";
+    public string ScreenshotHotkey { get; set; } = "Alt+W";
+    public string SelectionHotkey { get; set; } = "Alt+1";
+    /// <summary>截图识别用 tiny 模型（快）而不是 small（准）。</summary>
+    public bool OcrFastMode { get; set; } = true;
     public string SourceLanguage { get; set; } = "auto";
     public string TargetLanguage { get; set; } = "zh";
-    public bool AlwaysOnTop { get; set; } = true;
+    public bool AlwaysOnTop { get; set; } = false;
     public bool HideOnBlur { get; set; } = false;
     public bool AutoCopyResult { get; set; } = false;
     public bool AutoStart { get; set; } = false;

@@ -75,11 +75,8 @@ public sealed class OpenAiCompatibleEngine : ITranslationEngine
         var raw = new StringBuilder();
         var sawSse = false;
 
-        while (!reader.EndOfStream)
+        while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
         {
-            var line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
-            if (line == null) break;
-
             raw.AppendLine(line);
 
             if (!line.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) continue;

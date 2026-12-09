@@ -37,22 +37,38 @@
                          SelectionChanged="HistoryList_SelectionChanged">
                     <ListBox.ItemTemplate>
                         <DataTemplate>
-                            <StackPanel>
-                                <TextBlock Text="{Binding Preview}" TextWrapping="Wrap" MaxHeight="42"
-                                           TextTrimming="CharacterEllipsis" FontSize="13.5"
-                                           Foreground="{StaticResource TextPrimaryBrush}" />
-                                <TextBlock Text="{Binding Target}" TextWrapping="Wrap" MaxHeight="42" Margin="0,4,0,0"
-                                           TextTrimming="CharacterEllipsis" FontSize="12.5"
-                                           Foreground="{StaticResource TextSecondaryBrush}" />
-                                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
-                                    <TextBlock Text="{Binding LanguagePairText}" FontSize="11"
-                                               Foreground="{StaticResource TextMutedBrush}" />
-                                    <TextBlock Text="·" FontSize="11" Margin="6,0"
-                                               Foreground="{StaticResource TextMutedBrush}" />
-                                    <TextBlock Text="{Binding TimeText}" FontSize="11"
-                                               Foreground="{StaticResource TextMutedBrush}" />
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" Margin="0,0,6,0">
+                                    <TextBlock Text="{Binding Preview}" TextWrapping="Wrap" MaxHeight="42"
+                                               TextTrimming="CharacterEllipsis" FontSize="13.5"
+                                               Foreground="{StaticResource TextPrimaryBrush}" />
+                                    <TextBlock Text="{Binding Target}" TextWrapping="Wrap" MaxHeight="42" Margin="0,4,0,0"
+                                               TextTrimming="CharacterEllipsis" FontSize="12.5"
+                                               Foreground="{StaticResource TextSecondaryBrush}" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                        <TextBlock Text="{Binding LanguagePairText}" FontSize="11"
+                                                   Foreground="{StaticResource TextMutedBrush}" />
+                                        <TextBlock Text="·" FontSize="11" Margin="6,0"
+                                                   Foreground="{StaticResource TextMutedBrush}" />
+                                        <TextBlock Text="{Binding TimeText}" FontSize="11"
+                                                   Foreground="{StaticResource TextMutedBrush}" />
+                                    </StackPanel>
                                 </StackPanel>
-                            </StackPanel>
+
+                                <StackPanel Grid.Column="1" VerticalAlignment="Top">
+                                    <Button Style="{StaticResource IconButton}" Content="&#xE8C8;"
+                                            Width="24" Height="24" FontSize="12" Opacity="0.55"
+                                            ToolTip="复制译文" Click="CopyItem_Click" />
+                                    <Button Style="{StaticResource IconButton}" Content="&#xE74D;"
+                                            Width="24" Height="24" FontSize="12" Opacity="0.55" Margin="0,2,0,0"
+                                            ToolTip="删除这条记录" Click="DeleteItem_Click" />
+                                </StackPanel>
+                            </Grid>
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
@@ -62,8 +78,8 @@
             </Grid>
 
             <Grid Grid.Row="2" Margin="18,10,18,16">
-                <TextBlock Text="双击条目可重新翻译" FontSize="11.5" VerticalAlignment="Center"
-                           Foreground="{StaticResource TextMutedBrush}" />
+                <TextBlock x:Name="FooterHint" Text="双击可重新翻译 · 悬停条目可复制或删除" FontSize="11.5"
+                           VerticalAlignment="Center" Foreground="{StaticResource TextMutedBrush}" />
                 <Button Style="{StaticResource GhostButton}" Content="关闭" HorizontalAlignment="Right"
                         Padding="20,7" Click="Close_Click" />
             </Grid>

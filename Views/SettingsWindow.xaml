@@ -178,6 +178,24 @@
                             <TextBlock x:Name="HotkeyHint" Style="{StaticResource Hint}" Margin="0,6,0,0"
                                        Text="粘贴文本后立即翻译；手动输入时按回车翻译，Shift+回车换行，Esc 收起窗口。" />
 
+                            <TextBlock Text="截图翻译快捷键（点进输入框后按键）" Style="{StaticResource FieldLabel}"
+                                       Margin="0,14,0,0" />
+                            <TextBox x:Name="ScreenshotHotkeyBox" Style="{StaticResource FieldTextBox}" Height="34"
+                                     IsReadOnly="True" Cursor="Hand"
+                                     PreviewKeyDown="ScreenshotHotkeyBox_PreviewKeyDown" />
+
+                            <TextBlock x:Name="ScreenshotHotkeyHint" Style="{StaticResource Hint}" Margin="0,6,0,0"
+                                       Text="按下后框选屏幕区域，PaddleOCR 识别出的文字会填进主窗口直接翻译。" />
+
+                            <TextBlock Text="划词翻译快捷键（选中文字后按）" Style="{StaticResource FieldLabel}"
+                                       Margin="0,14,0,0" />
+                            <TextBox x:Name="SelectionHotkeyBox" Style="{StaticResource FieldTextBox}" Height="34"
+                                     IsReadOnly="True" Cursor="Hand"
+                                     PreviewKeyDown="SelectionHotkeyBox_PreviewKeyDown" />
+
+                            <TextBlock x:Name="SelectionHotkeyHint" Style="{StaticResource Hint}" Margin="0,6,0,0"
+                                       Text="在任意程序里选中文字后按下，取到的内容会填进主窗口翻译；剪贴板原有内容会自动还原。" />
+
                             <StackPanel Margin="0,14,0,0">
                                 <CheckBox x:Name="TopmostCheck" Style="{StaticResource DarkCheckBox}" Content="窗口始终置顶"
                                           Margin="0,0,0,10" />
@@ -185,6 +203,8 @@
                                           Margin="0,0,0,10" />
                                 <CheckBox x:Name="AutoCopyCheck" Style="{StaticResource DarkCheckBox}" Content="翻译完成后自动复制译文"
                                           Margin="0,0,0,10" />
+                                <CheckBox x:Name="OcrFastCheck" Style="{StaticResource DarkCheckBox}"
+                                          Content="截图识别优先速度（tiny 模型，约快 3 倍）" Margin="0,0,0,10" />
                                 <CheckBox x:Name="AutoStartCheck" Style="{StaticResource DarkCheckBox}" Content="开机自启（后台静默运行）" />
                             </StackPanel>
                         </StackPanel>

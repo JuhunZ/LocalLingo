@@ -4,11 +4,10 @@ using System.Windows.Interop;
 
 namespace LocalLingo.Services;
 
-/// <summary>全局热键（RegisterHotKey），窗口隐藏时依然有效。</summary>
+/// <summary>全局热键（RegisterHotKey），窗口隐藏时依然有效。支持同时注册多组。</summary>
 public sealed class HotkeyService : IDisposable
 {
     private const int WmHotkey = 0x0312;
-    private const int HotkeyId = 0x4D54; // 'MT'
 
     [Flags]
     public enum Modifiers : uint
@@ -21,47 +20,80 @@ public sealed class HotkeyService : IDisposable
         NoRepeat = 0x4000
     }
 
+    /// <summary>一组热键绑定。</summary>
+    public sealed class Slot
+    {
+        internal Slot(int id, string gesture, Action handler)
+        {
+            Id = id;
+            Gesture = gesture;
+            Handler = handler;
+        }
+
+        public int Id { get; }
+
+        public string Gesture { get; internal set; }
+
+        public Action Handler { get; }
+
+        public bool Registered { get; internal set; }
+    }
+
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
+    private readonly List<Slot> _slots = new();
     private HwndSource? _source;
     private IntPtr _handle;
-    private bool _registered;
+    private int _nextId = 0x4D54; // 'MT'
 
-    public event Action? Pressed;
-
-    public bool IsRegistered => _registered;
-
-    public string CurrentGesture { get; private set; } = "";
-
-    /// <summary>注册热键，返回是否成功（可能被其它程序占用）。</summary>
-    public bool Register(IntPtr hwnd, string gesture)
+    /// <summary>注册热键，返回绑定对象；<see cref="Slot.Registered"/> 为 false 表示被其它程序占用或写法不合法。</summary>
+    public Slot Register(IntPtr hwnd, string gesture, Action onPressed)
     {
-        Unregister();
+        var slot = new Slot(_nextId++, gesture, onPressed);
 
         if (!TryParse(gesture, out var mods, out var key))
         {
-            return false;
+            _slots.Add(slot);
+            return slot;
         }
 
         _handle = hwnd;
-        _source = HwndSource.FromHwnd(hwnd);
+        _source ??= HwndSource.FromHwnd(hwnd);
         _source?.AddHook(WndProc);
 
-        _registered = RegisterHotKey(hwnd, HotkeyId, (uint)(mods | Modifiers.NoRepeat), (uint)KeyInterop.VirtualKeyFromKey(key));
-        CurrentGesture = gesture;
-        return _registered;
+        slot.Registered = RegisterHotKey(hwnd, slot.Id, (uint)(mods | Modifiers.NoRepeat), (uint)KeyInterop.VirtualKeyFromKey(key));
+        _slots.Add(slot);
+        return slot;
     }
 
-    public void Unregister()
+    public void Unregister(Slot slot)
     {
-        if (_registered && _handle != IntPtr.Zero)
+        if (slot.Registered && _handle != IntPtr.Zero)
         {
-            UnregisterHotKey(_handle, HotkeyId);
+            UnregisterHotKey(_handle, slot.Id);
         }
+
+        slot.Registered = false;
+        _slots.Remove(slot);
+    }
+
+    public void UnregisterAll()
+    {
+        foreach (var slot in _slots)
+        {
+            if (slot.Registered && _handle != IntPtr.Zero)
+            {
+                UnregisterHotKey(_handle, slot.Id);
+            }
+
+            slot.Registered = false;
+        }
+
+        _slots.Clear();
 
         if (_source != null)
         {
@@ -69,16 +101,22 @@ public sealed class HotkeyService : IDisposable
             _source = null;
         }
 
-        _registered = false;
         _handle = IntPtr.Zero;
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == WmHotkey && wParam.ToInt32() == HotkeyId)
+        if (msg != WmHotkey) return IntPtr.Zero;
+
+        var id = wParam.ToInt32();
+
+        foreach (var slot in _slots)
         {
-            Pressed?.Invoke();
+            if (slot.Id != id) continue;
+
             handled = true;
+            slot.Handler();
+            break;
         }
 
         return IntPtr.Zero;
@@ -127,5 +165,5 @@ public sealed class HotkeyService : IDisposable
         return key is >= Key.D0 and <= Key.D9 ? ((int)key - (int)Key.D0).ToString() : key.ToString();
     }
 
-    public void Dispose() => Unregister();
+    public void Dispose() => UnregisterAll();
 }
