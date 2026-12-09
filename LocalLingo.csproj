@@ -14,8 +14,14 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\LocalLingo.ico</ApplicationIcon>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
   </PropertyGroup>
+
+  <!-- 图标：exe 用 .ico，窗口标题栏 / Alt+Tab 用同一份资源 -->
+  <ItemGroup>
+    <Resource Include="Assets\LocalLingo.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="LLamaSharp" Version="0.30.0" />

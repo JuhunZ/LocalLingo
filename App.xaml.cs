@@ -18,6 +18,7 @@ public partial class App : Application
     public static TranslationService Translator { get; private set; } = null!;
     public static OcrService Ocr { get; private set; } = null!;
     public static MainWindow? Shell { get; private set; }
+    public static TrayIcon? Tray { get; private set; }
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -29,7 +30,7 @@ public partial class App : Application
             // 开机自启（--silent）时别弹窗，直接退出
             if (!silent)
             {
-                MessageBox.Show("LocalLingo 已经在运行了，用快捷键呼出即可。", "LocalLingo", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show("LocalLingo 已经在后台运行了 —— 点任务栏托盘图标就能把窗口叫出来。", "LocalLingo", MessageBoxButton.OK, MessageBoxImage.Information);
             }
 
             Shutdown();
@@ -52,12 +53,48 @@ public partial class App : Application
 
         Shell = new MainWindow();
 
+        // 托盘图标：窗口关掉只是隐藏，托盘才是常驻入口。
+        // 建不出来（比如资源管理器还没起来）也不影响主流程，只是少了个入口。
+        try
+        {
+            Tray = new TrayIcon { AutoStartProvider = AutoStart.IsEnabled };
+            Tray.OpenRequested += () => Shell?.ShowAndFocus();
+            Tray.HistoryRequested += () => Shell?.OpenHistory();
+            Tray.SettingsRequested += () => Shell?.OpenSettings();
+            Tray.ExitRequested += Quit;
+            Tray.AutoStartChanged += OnTrayAutoStartChanged;
+            Tray.UpdateTip(TrayTip());
+        }
+        catch (Exception ex)
+        {
+            Tray = null;
+            LogError("托盘图标初始化失败", ex);
+        }
+
         if (!silent)
         {
             Shell.ShowAndFocus();
         }
 
         base.OnStartup(e);
+    }
+
+    /// <summary>托盘悬停提示，带当前呼出快捷键。</summary>
+    public static string TrayTip() => $"LocalLingo";
+
+    private static void OnTrayAutoStartChanged(bool enabled)
+    {
+        try
+        {
+            AutoStart.Set(enabled);
+        }
+        catch (Exception ex)
+        {
+            LogError("写入开机自启失败", ex);
+        }
+
+        Settings.AutoStart = enabled;
+        SettingsService.Save(Settings);
     }
 
     /// <summary>临时自检：先 OCR 再加载 llama，并记录各阶段内存占用。</summary>
@@ -120,6 +157,21 @@ public partial class App : Application
 
     private static void TrimWorkingSet() => MemoryTrimmer.Trim();
 
+    private static void LogError(string title, Exception ex)
+    {
+        try
+        {
+            Directory.CreateDirectory(SettingsService.DataDirectory);
+            File.AppendAllText(
+                Path.Combine(SettingsService.DataDirectory, "error.log"),
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {title}{Environment.NewLine}{ex}{Environment.NewLine}{Environment.NewLine}");
+        }
+        catch
+        {
+            // 写日志失败就算了
+        }
+    }
+
     private static void OnUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         try
@@ -147,6 +199,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        Tray?.Dispose();
         Translator?.Dispose();
         Ocr?.Dispose();
         _mutex?.Dispose();

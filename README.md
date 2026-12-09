@@ -8,6 +8,7 @@
 ## 功能
 
 - **全局热键**：默认 `Alt+Q` 呼出 / 收起，可在设置里改成任意 `Ctrl/Alt/Shift/Win + 键`
+- **托盘图标**：常驻任务栏通知区。左键呼出主界面，右键菜单里有「打开主界面 / 翻译历史 / 设置 / 开机自启 / 退出」；窗口关掉只是隐藏，第一次收起时会弹一条气泡提示，免得以为程序已经退了
 - **截图翻译**：默认 `Alt+W`，拖框选中屏幕任意区域，PaddleOCR 离线识别文字后直接填进输入框开始翻译；识别在本地完成，不联网，单张 0.15–0.25 秒
 - **划词翻译**：默认 `Alt+1`，在任意程序里选中文字按下，自动取词翻译；剪贴板原有内容会自动还原
 - **粘贴即译**：`Ctrl+V` / 右键粘贴 / 拖入文本后立刻翻译，不用按回车；打字时不会自动翻，回车才触发，避免打到一半就被拿去翻译
@@ -147,6 +148,7 @@ Models/            AppSettings（设置模型）、HistoryItem
 Services/          SettingsService / HistoryService / HotkeyService（多组全局热键）/ AutoStart
                    OcrService（PaddleOCR 文字识别）/ SelectionService（划词取词）
                    ClipboardService / MemoryTrimmer / NativeBackend / ScreenHelper / SpeechService
+                   TrayIcon（任务栏托盘：Shell_NotifyIcon + 隐藏窗口收消息）
 Services/Translation/
                    ITranslationEngine        引擎抽象
                    LlamaSharpEngine          内置 GGUF 推理（LLamaSharp + StatelessExecutor）
@@ -154,6 +156,7 @@ Services/Translation/
                    TranslationService        引擎调度、语言判定、串行排队
                    PromptBuilder             提示词（混元 MT 格式）
 Views/             MainWindow（浮窗）/ SettingsWindow / HistoryWindow / ScreenshotWindow（截图选区）
+                   TrayMenuWindow（托盘右键菜单，自绘以贴合深色主题）
 Themes/Dark.xaml   深色样式表
 ocr/               PaddleOCR 原生库（构建时从根目录移进来，隔离掉它的旧版 VC 运行时）
 inference/         OCR 模型（PP-OCRv6 tiny / small）

@@ -37,10 +37,15 @@ public partial class MainWindow : Window
     private string _lastRequestText = "";
     private string _lastResult = "";
     private bool _exiting;
+    private bool _trayHintShown;
 
     public MainWindow()
     {
         InitializeComponent();
+
+        // --silent 启动（开机自启）时窗口一次都不显示，但快捷键得先注册上，
+        // 否则后台状态下按快捷键没反应，只能靠托盘图标把窗口叫出来。
+        new WindowInteropHelper(this).EnsureHandle();
 
         // 粘贴后立即翻译（打字不再自动翻译，回车触发）
         DataObject.AddPastingHandler(InputBox, OnInputPasting);
@@ -70,6 +75,9 @@ public partial class MainWindow : Window
         UpdateEngineBar();
         UpdatePinState();
         UpdatePlaceholder();
+
+        // 句柄已经建好，先把快捷键注册上（OnLoaded 里还会再刷一次）
+        ReloadHotkey();
     }
 
     // ================= 窗口生命周期 =================
@@ -88,9 +96,15 @@ public partial class MainWindow : Window
     {
         if (_exiting) return;
 
-        // 关闭按钮（Alt+F4）只是隐藏，真正退出走设置里的「退出程序」
+        // 关闭按钮（Alt+F4）只是隐藏，真正退出走托盘菜单或设置里的「退出程序」
         e.Cancel = true;
         Hide();
+
+        // 第一次藏起来时提醒一次，否则用户会以为程序已经退了
+        if (_trayHintShown) return;
+
+        _trayHintShown = true;
+        App.Tray?.Notify("LocalLingo 还在后台运行", $"点任务栏托盘图标，或按 {_settings.Hotkey} 随时呼出");
     }
 
     /// <summary>真正退出前调用，允许窗口关闭。</summary>
@@ -650,16 +664,26 @@ public partial class MainWindow : Window
         PinButton.ToolTip = _settings.AlwaysOnTop ? "已置顶（点击取消）" : "窗口置顶";
     }
 
-    private void SettingsButton_Click(object sender, RoutedEventArgs e)
+    private void SettingsButton_Click(object sender, RoutedEventArgs e) => OpenSettings();
+
+    /// <summary>打开设置窗口（顶栏齿轮和托盘菜单共用）。</summary>
+    public void OpenSettings()
     {
-        var window = new SettingsWindow(_settings.Clone()) { Owner = this };
+        var window = new SettingsWindow(_settings.Clone());
+
+        // 主窗口藏着的时候不设 Owner，否则对话框会被隐藏的窗口拖住
+        if (IsVisible) window.Owner = this;
+
         if (window.ShowDialog() == true && window.Result != null)
         {
             ApplySettings(window.Result);
         }
     }
 
-    private void HistoryButton_Click(object sender, RoutedEventArgs e)
+    private void HistoryButton_Click(object sender, RoutedEventArgs e) => OpenHistory();
+
+    /// <summary>打开翻译历史（顶栏菜单和托盘菜单共用）。</summary>
+    public void OpenHistory()
     {
         // 已经开着就前置，不重复创建
         if (_historyWindow != null)
@@ -686,6 +710,9 @@ public partial class MainWindow : Window
             _ = TranslateAsync(force: true);
         };
         window.Closed += (_, _) => _historyWindow = null;
+
+        // 托盘打开时主窗口可能一次都没显示过（--silent 启动），先给它算个位置，历史窗口才贴得住
+        if (double.IsNaN(Left) || double.IsNaN(Top)) PositionWindow();
 
         PositionHistoryWindow(window);
         _historyWindow = window;
@@ -836,6 +863,9 @@ public partial class MainWindow : Window
         UpdatePinState();
         ApplyTopmost();
         ReloadHotkey();
+
+        // 托盘悬停提示里带着呼出快捷键，改完跟着更新
+        App.Tray?.UpdateTip(App.TrayTip());
 
         if (backendSwitchNeeded)
         {
