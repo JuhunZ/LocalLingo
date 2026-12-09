@@ -35,6 +35,7 @@ public sealed record TranslationStats(long FirstTokenMs, int Tokens, long TotalM
 public sealed class TranslationService : IDisposable
 {
     private readonly LlamaSharpEngine _local;
+    private readonly HunyuanDenseEngine _hunyuan;
     private readonly OpenAiCompatibleEngine _remote;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
@@ -44,19 +45,28 @@ public sealed class TranslationService : IDisposable
     {
         Settings = settings;
         _local = new LlamaSharpEngine(settings);
+        _hunyuan = new HunyuanDenseEngine(settings);
         _remote = new OpenAiCompatibleEngine(settings);
     }
 
-    public bool IsModelLoaded => _local.IsLoaded;
+    /// <summary>当前引擎对应的本地推理实现（接口模式没有本地引擎）。</summary>
+    private ITranslationEngine LocalEngine => Settings.Engine == EngineKind.Hunyuan ? _hunyuan : _local;
+
+    public bool IsModelLoaded => LocalEngine.IsLoaded;
 
     public void ApplySettings(AppSettings settings)
     {
         Settings = settings;
         _local.UpdateSettings(settings);
+        _hunyuan.UpdateSettings(settings);
         _remote.UpdateSettings(settings);
     }
 
-    public void UnloadModel() => _local.Unload();
+    public void UnloadModel()
+    {
+        _local.Unload();
+        _hunyuan.Unload();
+    }
 
     /// <summary>根据输入与目标语言，算出实际使用的语言对。</summary>
     public static (string Source, string Target) ResolveLanguages(string text, string sourceCode, string targetCode)
@@ -78,14 +88,16 @@ public sealed class TranslationService : IDisposable
 
         var userPrompt = PromptBuilder.UserPrompt(LanguageCatalog.PromptName(target), text);
 
+        var local = LocalEngine;
+
         // 本地模型只能串行推理；排队等待前一次结束或被取消
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             // 模型加载 / 连接建立完成后再开始计时，只统计真正的推理耗时
-            if (Settings.Engine == EngineKind.Embedded)
+            if (Settings.IsLocalEngine)
             {
-                await _local.EnsureReadyAsync(status, cancellationToken).ConfigureAwait(false);
+                await local.EnsureReadyAsync(status, cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -107,8 +119,8 @@ public sealed class TranslationService : IDisposable
                 onDelta?.Invoke(piece);
             }
 
-            var translated = Settings.Engine == EngineKind.Embedded
-                ? await _local.TranslateAsync(userPrompt, TrackedDelta, cancellationToken).ConfigureAwait(false)
+            var translated = Settings.IsLocalEngine
+                ? await local.TranslateAsync(userPrompt, TrackedDelta, cancellationToken).ConfigureAwait(false)
                 : await _remote.TranslateAsync(userPrompt, TrackedDelta, cancellationToken).ConfigureAwait(false);
 
             stopwatch.Stop();
@@ -127,6 +139,7 @@ public sealed class TranslationService : IDisposable
     public void Dispose()
     {
         _local.Dispose();
+        _hunyuan.Dispose();
         _remote.Dispose();
         _gate.Dispose();
     }

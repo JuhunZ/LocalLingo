@@ -9,7 +9,13 @@ public enum EngineKind
     Embedded = 0,
 
     /// <summary>OpenAI 兼容接口（llama-server / Ollama / LM Studio / vLLM 等）。</summary>
-    OpenAiCompatible = 1
+    OpenAiCompatible = 1,
+
+    /// <summary>
+    /// 备用内置引擎：Sdcb.HyMT2Sharp（纯 C# 的混元 dense 实现）。
+    /// 只吃 hunyuan-dense 架构的 GGUF，但不要原生库、CPU 内核比 llama.cpp 快一截。
+    /// </summary>
+    Hunyuan = 2
 }
 
 public sealed class AppSettings
@@ -20,7 +26,11 @@ public sealed class AppSettings
     public string ModelPath { get; set; } = "";
     public int GpuLayerCount { get; set; } = 0;
     public int ContextSize { get; set; } = 4096;
-    public int Threads { get; set; } = 0;          // 0 = 交给 llama.cpp 自动决定
+    public int Threads { get; set; } = 0;          // 0 = 交给引擎自动决定
+
+    /// <summary>混元引擎的计算后端：auto（有 Vulkan 就上显卡）/ cpu / vulkan。</summary>
+    public string ComputeBackend { get; set; } = "auto";
+
     public int MaxTokens { get; set; } = 512;
     public double Temperature { get; set; } = 0.2;
 
@@ -48,8 +58,15 @@ public sealed class AppSettings
     public string ModelDisplayName =>
         string.IsNullOrWhiteSpace(ModelPath) ? "未选择模型" : Path.GetFileName(ModelPath);
 
+    /// <summary>是否用内置引擎（llama.cpp 或混元），false 表示走 HTTP 接口。</summary>
     [JsonIgnore]
-    public string EngineDisplayName => Engine == EngineKind.Embedded
-        ? $"本地模型 · {ModelDisplayName}"
-        : $"接口 · {ServerModel}";
+    public bool IsLocalEngine => Engine != EngineKind.OpenAiCompatible;
+
+    [JsonIgnore]
+    public string EngineDisplayName => Engine switch
+    {
+        EngineKind.Embedded => $"本地模型 · {ModelDisplayName}",
+        EngineKind.Hunyuan => $"混元引擎 · {ModelDisplayName}",
+        _ => $"接口 · {ServerModel}"
+    };
 }

@@ -60,6 +60,7 @@ public static class SettingsService
         if (s.ContextSize < 512) s.ContextSize = 2048;
         if (s.MaxTokens < 32) s.MaxTokens = 256;
         if (s.GpuLayerCount is < 0 or > 999) s.GpuLayerCount = Math.Clamp(s.GpuLayerCount, 0, 999);
+        if (s.ComputeBackend is not ("auto" or "cpu" or "vulkan")) s.ComputeBackend = "auto";
         if (s.Temperature <= 0 || s.Temperature > 2) s.Temperature = 0.2;
         if (string.IsNullOrWhiteSpace(s.ServerModel)) s.ServerModel = "local-model";
         if (string.IsNullOrWhiteSpace(s.SourceLanguage)) s.SourceLanguage = "auto";

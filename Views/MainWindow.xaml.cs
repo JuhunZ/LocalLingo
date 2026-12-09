@@ -86,7 +86,7 @@ public partial class MainWindow : Window
     {
         ReloadHotkey();
 
-        if (_settings.Engine == EngineKind.Embedded && string.IsNullOrWhiteSpace(_settings.ModelPath))
+        if (_settings.IsLocalEngine && string.IsNullOrWhiteSpace(_settings.ModelPath))
         {
             SetStatus("还没选模型：点右上角齿轮 →「本地模型」里选择 GGUF 文件。");
         }
@@ -843,17 +843,21 @@ public partial class MainWindow : Window
 
     public void ApplySettings(AppSettings settings)
     {
-        // 一个进程只能固定一种原生后端（CPU / GPU），切换必须重启
+        // llama.cpp 一个进程只能固定一种原生后端（CPU / GPU），切换必须重启；
+        // 混元引擎的后端跟着模型走，换后端只要重新加载模型，不用重启程序
         var backendSwitchNeeded = settings.Engine == EngineKind.Embedded
                                   && NativeBackend.IsPrepared
                                   && NativeBackend.IsGpu != (settings.GpuLayerCount > 0);
+
+        var engineChanged = settings.Engine != _settings.Engine;
 
         _settings = settings;
         App.Settings = settings;
         App.Translator.ApplySettings(settings);
         App.Ocr.ApplyMode(settings.OcrFastMode);
 
-        if (settings.Engine == EngineKind.OpenAiCompatible)
+        // 接口模式、或两个本地引擎之间切换时，把上一套模型还回去
+        if (settings.Engine == EngineKind.OpenAiCompatible || engineChanged)
         {
             App.Translator.UnloadModel();
         }
@@ -906,12 +910,19 @@ public partial class MainWindow : Window
 
     public void UpdateEngineBar()
     {
-        var prefix = _settings.Engine == EngineKind.Embedded ? "本地模型" : "接口";
-        var detail = _settings.Engine == EngineKind.Embedded
+        var isLocal = _settings.IsLocalEngine;
+        var prefix = _settings.Engine switch
+        {
+            EngineKind.Embedded => "本地模型",
+            EngineKind.Hunyuan => "混元引擎",
+            _ => "接口"
+        };
+
+        var detail = isLocal
             ? _settings.ModelDisplayName
             : $"{_settings.ServerModel} · {ShortenUrl(_settings.ServerUrl)}";
 
-        var source = _settings.Engine == EngineKind.Embedded
+        var source = isLocal
             ? string.IsNullOrWhiteSpace(_settings.ModelPath) ? "尚未选择 GGUF 模型" : _settings.ModelPath
             : _settings.ServerUrl;
 

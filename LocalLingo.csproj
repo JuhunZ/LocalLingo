@@ -29,6 +29,12 @@
     <!-- CUDA 13：N 卡优先走它，prefill（首字前的 prompt 处理）比 Vulkan 快一截 -->
     <PackageReference Include="LLamaSharp.Backend.Cuda13.Windows" Version="0.30.0" />
     <PackageReference Include="LLamaSharp.Backend.Vulkan.Windows" Version="0.30.0" />
+    <!--
+      备用引擎：纯 C# 的混元 Hy-MT2 / Hy-MT3（hunyuan-dense）推理库。
+      CPU 走自带 AVX2 / AVX-512 内核，GPU 走 Vulkan（P/Invoke 系统 vulkan-1.dll），
+      只有托管 dll，不需要另外铺原生库，和上面的 llama.cpp 后端互不干扰。
+    -->
+    <PackageReference Include="Sdcb.HyMT2Sharp" Version="2.0.0" />
     <PackageReference Include="PaddleOCRSharp" Version="6.2.0" />
     <!--
       Paddle.Runtime 是 PaddleOCRSharp 的传递依赖，它的 build/ 下 targets 只对「直接引用」的项目生效，

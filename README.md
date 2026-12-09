@@ -17,6 +17,7 @@
 - **性能指标**：译文标题行显示首字延迟与生成速度（如「首字 1.51 s · 4.1 tok/s」），悬停可看 token 数与总耗时
 - **本地 GGUF 推理**：内置 llama.cpp（LLamaSharp），直接加载 `.gguf`，无需 Python / Ollama
 - **GPU 加速**：自带 CUDA 13 与 Vulkan 两套后端，N 卡优先走 CUDA（实测 1.8B Q8 首字 47 ms / 78 tok/s，比 Vulkan 快 1.5 倍），没有 CUDA 运行时自动退到 Vulkan，再退 CPU
+- **混元引擎（备用）**：另带一个 Sdcb.HyMT2Sharp 后端，纯 C# 跑混元 Hy-MT2 / Hy-MT3，不需要 `llama.dll` 那套原生库，CPU 下 prefill 比 llama.cpp 快好几倍；在设置里「混元 MT」一键切换
 - **接口模式**：也支持 OpenAI 兼容接口（llama-server / LM Studio / Ollama / vLLM），用 GPU 跑大模型更省事
 - **语言对**：16 种语言 + 自动识别；一键交换；识别到与目标语言相同会自动反向翻译
 - **朗读 / 复制**：调用系统 SAPI 离线朗读原文或译文，一键复制
@@ -48,6 +49,24 @@ dotnet build -c Release
 | Gemma / Llama 系列 | 视量化而定 | 也可用，指令理解略弱 |
 
 下载途径：ModelScope、HuggingFace、LM Studio 的模型库。放到任意目录，在设置里「浏览」选中即可。
+
+## 两个内置引擎
+
+设置里的「翻译引擎」有三个选项，同一个 GGUF 可以在两套本地引擎之间来回切：
+
+| | 内置 GGUF（llama.cpp） | 混元 MT（Sdcb.HyMT2Sharp） |
+| --- | --- | --- |
+| 支持的模型 | 任意 llama.cpp 能加载的 GGUF | **只有** `hunyuan-dense` 架构（Hy-MT2 / Hy-MT3） |
+| 后端 | CUDA 13 / Vulkan / CPU，可按层卸载 | CPU（AVX2 / AVX-512 内核）/ Vulkan，整模型上卡 |
+| 原生依赖 | `llama.dll` + `ggml-*.dll` + cublas | 无，只有托管 dll |
+| 适用 | 默认选择，通用、稳 | 只想跑混元时更省事，CPU 下 prefill 快得多 |
+
+混元引擎的几个细节：
+
+- 只支持混元 dense 架构。选了别的模型（Qwen / Llama 等）加载会直接报错，切回「内置 GGUF」即可。
+- 没有「GPU 层数」这种按层卸载的说法，模型要么整个进显存，要么整个在内存里；「自动」模式下显存不够会自动退回 CPU。
+- 实测 `Hy-MT2-7B-Q4_K_M` 可用（32 层 / 4.4 GB），但 7B 在 CPU 上 decode 只有 3–4 tok/s；想快就用 1.8B 量化，或把后端切到 Vulkan。
+- 有些量化模型不吐 EOG，而是把 `<|eos|>`、`<｜hy_User｜>` 当普通文字写出来然后继续「下一轮」，引擎里做了文本级截断，不会把后半截废话带进译文。
 
 ## 使用
 
@@ -187,6 +206,8 @@ Services/          SettingsService / HistoryService / HotkeyService（多组全�
 Services/Translation/
                    ITranslationEngine        引擎抽象
                    LlamaSharpEngine          内置 GGUF 推理（LLamaSharp + StatelessExecutor）
+                   HunyuanDenseEngine        混元 MT 推理（Sdcb.HyMT2Sharp，备用引擎）
+                   Backends                  HyMT2Sharp 的后端选择（CPU / Vulkan）
                    OpenAiCompatibleEngine    OpenAI 兼容接口（SSE 流式）
                    TranslationService        引擎调度、语言判定、串行排队
                    PromptBuilder             提示词（混元 MT 格式）

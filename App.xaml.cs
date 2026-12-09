@@ -162,9 +162,9 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// 后端压测：走和正式翻译完全相同的路径（NativeBackend → LlamaSharpEngine → 流式出词），
+    /// 后端压测：走和正式翻译完全相同的路径（本地引擎 → 流式出词），
     /// 跑同一段固定文本三次，把后端、加载耗时、首字延迟、生成速度写到 bench.log。
-    /// 换后端对比：设置环境变量 LOCALLINGO_BACKEND=vulkan / cuda13 / cpu 再跑一次。
+    /// 换引擎 / 后端对比：改设置里的「翻译引擎」和「计算后端」再跑一次。
     /// </summary>
     private static async Task RunBenchAsync()
     {
@@ -183,14 +183,23 @@ public partial class App : Application
         try
         {
             var settings = Settings;
-            var engine = new LlamaSharpEngine(settings);
+            var hunyuan = settings.Engine == EngineKind.Hunyuan;
+            ITranslationEngine engine = hunyuan
+                ? new HunyuanDenseEngine(settings)
+                : new LlamaSharpEngine(settings);
+
             var prompt = PromptBuilder.UserPrompt(LanguageCatalog.PromptName(settings.TargetLanguage), sample);
 
             var loadWatch = System.Diagnostics.Stopwatch.StartNew();
             await engine.EnsureReadyAsync(null, CancellationToken.None);
             loadWatch.Stop();
 
-            Write(log, $"后端      : {(string.IsNullOrEmpty(NativeBackend.Label) ? "未知" : NativeBackend.Label)}");
+            var backend = hunyuan
+                ? ((HunyuanDenseEngine)engine).BackendLabel
+                : string.IsNullOrEmpty(NativeBackend.Label) ? "未知" : NativeBackend.Label;
+
+            Write(log, $"引擎      : {(hunyuan ? "混元 MT（Sdcb.HyMT2Sharp）" : "llama.cpp（LLamaSharp）")}");
+            Write(log, $"后端      : {backend}");
             Write(log, $"模型      : {Path.GetFileName(settings.ModelPath)} · GPU 层数 {settings.GpuLayerCount}");
             Write(log, $"加载耗时  : {loadWatch.ElapsedMilliseconds} ms");
             Write(log, "");
@@ -208,7 +217,7 @@ public partial class App : Application
                 await BenchOnceAsync(engine, longPrompt, $"长文 {round}");
             }
 
-            engine.Dispose();
+            (engine as IDisposable)?.Dispose();
             Write(log, "");
             Write(log, "RESULT: PASS");
         }

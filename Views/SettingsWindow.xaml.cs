@@ -2,6 +2,7 @@ using System.IO;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -15,6 +16,7 @@ public partial class SettingsWindow : Window
 {
     private readonly AppSettings _settings;
     private EngineKind _engineKind;
+    private string _computeBackend;
 
     public AppSettings? Result { get; private set; }
 
@@ -24,6 +26,7 @@ public partial class SettingsWindow : Window
 
         _settings = settings;
         _engineKind = settings.Engine;
+        _computeBackend = settings.ComputeBackend is "cpu" or "vulkan" ? settings.ComputeBackend : "auto";
 
         ModelPathBox.Text = settings.ModelPath;
 
@@ -41,6 +44,15 @@ public partial class SettingsWindow : Window
         GpuLayersBox.Text = settings.GpuLayerCount.ToString();
         ContextSizeBox.Text = settings.ContextSize.ToString();
         ThreadsBox.Text = settings.Threads.ToString();
+
+        // 两个引擎面板各放了一个线程数输入框，绑在一起省得同步
+        ThreadsBox2.SetBinding(TextBox.TextProperty, new Binding(nameof(TextBox.Text))
+        {
+            Source = ThreadsBox,
+            Mode = BindingMode.TwoWay,
+            UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
+        });
+
         MaxTokensBox.Text = settings.MaxTokens.ToString();
         TemperatureBox.Text = settings.Temperature.ToString("0.0#");
 
@@ -86,7 +98,30 @@ public partial class SettingsWindow : Window
     private void UpdateEngineButtons()
     {
         EngineLocalButton.Tag = _engineKind == EngineKind.Embedded ? "on" : "off";
+        EngineHunyuanButton.Tag = _engineKind == EngineKind.Hunyuan ? "on" : "off";
         EngineHttpButton.Tag = _engineKind == EngineKind.OpenAiCompatible ? "on" : "off";
+
+        // 两套本地引擎的调参项不一样：llama.cpp 有层数 / 上下文，混元只有后端
+        var hunyuan = _engineKind == EngineKind.Hunyuan;
+        LlamaTuningPanel.Visibility = hunyuan ? Visibility.Collapsed : Visibility.Visible;
+        HunyuanTuningPanel.Visibility = hunyuan ? Visibility.Visible : Visibility.Collapsed;
+
+        HunyuanAutoButton.Tag = _computeBackend == "auto" ? "on" : "off";
+        HunyuanCpuButton.Tag = _computeBackend == "cpu" ? "on" : "off";
+    }
+
+    private void HunyuanAuto_Click(object sender, RoutedEventArgs e)
+    {
+        _computeBackend = "auto";
+        UpdateEngineButtons();
+        UpdateModelHint();
+    }
+
+    private void HunyuanCpu_Click(object sender, RoutedEventArgs e)
+    {
+        _computeBackend = "cpu";
+        UpdateEngineButtons();
+        UpdateModelHint();
     }
 
     private void UpdateModelHint()
@@ -95,8 +130,11 @@ public partial class SettingsWindow : Window
 
         if (string.IsNullOrEmpty(path))
         {
-            ModelHint.Text = "还没有选择模型文件。GGUF 模型可以从 HuggingFace / ModelScope 下载后放到任意目录。";
+            ModelHint.Text = _engineKind == EngineKind.Hunyuan
+                ? "还没有选择模型文件。混元引擎只认 Hy-MT2 / Hy-MT3 的 GGUF（hunyuan-dense 架构）。"
+                : "还没有选择模型文件。GGUF 模型可以从 HuggingFace / ModelScope 下载后放到任意目录。";
             ResetGpuHint();
+            ResetHunyuanHint();
             return;
         }
 
@@ -105,6 +143,7 @@ public partial class SettingsWindow : Window
         {
             ModelHint.Text = "路径不存在，请重新选择。";
             ResetGpuHint();
+            ResetHunyuanHint();
             return;
         }
 
@@ -115,6 +154,7 @@ public partial class SettingsWindow : Window
         {
             ModelHint.Text = $"已找到模型：{info.Name}（{sizeText}）· 读不到 GGUF 头部信息";
             ResetGpuHint();
+            ResetHunyuanHint();
             return;
         }
 
@@ -127,6 +167,7 @@ public partial class SettingsWindow : Window
             : $"已找到模型：{info.Name}（{sizeText}{arch}）";
 
         ApplyGpuHint(summary.BlockCount);
+        ApplyHunyuanHint(summary.Architecture);
     }
 
     private void ResetGpuHint()
@@ -155,19 +196,61 @@ public partial class SettingsWindow : Window
             : core + "\n当前只装了 CPU 后端，改这里不会变快——想上 GPU 请改用接口模式接本机服务，或给项目加 LLamaSharp.Backend.Cuda12 后端包。";
 
         GpuLayersBox.ToolTip = GpuLayersHint.Text;
-        GpuLayersHint.Visibility = Visibility.Visible;
+        // 两套引擎的提示只显示当前这套
+        GpuLayersHint.Visibility = _engineKind == EngineKind.Hunyuan ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ResetHunyuanHint()
+    {
+        HunyuanHint.Text = string.Empty;
+        HunyuanHint.Visibility = Visibility.Collapsed;
+    }
+
+    private void ApplyHunyuanHint(string architecture)
+    {
+        var isHunyuan = string.Equals(architecture, "hunyuan-dense", StringComparison.OrdinalIgnoreCase);
+
+        var lines = new List<string>
+        {
+            isHunyuan
+                ? "hunyuan-dense 架构，混元引擎能直接跑。"
+                : $"不是 hunyuan-dense 架构（读到 {architecture}），混元引擎加载会失败——这个模型请用「内置 GGUF」（llama.cpp）。"
+        };
+
+        if (!HunyuanDenseEngine.IsGpuAvailable)
+        {
+            lines.Add("没探测到可用的 Vulkan 设备，只能跑 CPU（自带 AVX2 / AVX-512 内核，1.8B 也够快）。");
+        }
+        else if (isHunyuan)
+        {
+            lines.Add("「自动」会把整个模型放进显存（没有按层卸载这回事），显存不够就退回「仅 CPU」。");
+        }
+
+        lines.Add("线程数 0 = 按 CPU 拓扑自动绑物理核（不占 SMT 和能效核）。");
+
+        HunyuanHint.Text = string.Join("\n", lines);
+        HunyuanHint.Visibility = _engineKind == EngineKind.Hunyuan ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void EngineLocal_Click(object sender, RoutedEventArgs e)
     {
         _engineKind = EngineKind.Embedded;
         UpdateEngineButtons();
+        UpdateModelHint();
+    }
+
+    private void EngineHunyuan_Click(object sender, RoutedEventArgs e)
+    {
+        _engineKind = EngineKind.Hunyuan;
+        UpdateEngineButtons();
+        UpdateModelHint();
     }
 
     private void EngineHttp_Click(object sender, RoutedEventArgs e)
     {
         _engineKind = EngineKind.OpenAiCompatible;
         UpdateEngineButtons();
+        UpdateModelHint();
     }
 
     private void Browse_Click(object sender, RoutedEventArgs e)
@@ -254,6 +337,7 @@ public partial class SettingsWindow : Window
         _settings.GpuLayerCount = ParseInt(GpuLayersBox.Text, 0, 0, 999);
         _settings.ContextSize = ParseInt(ContextSizeBox.Text, 4096, 512, 131072);
         _settings.Threads = ParseInt(ThreadsBox.Text, 0, 0, 128);
+        _settings.ComputeBackend = _computeBackend;
         _settings.MaxTokens = ParseInt(MaxTokensBox.Text, 512, 32, 8192);
         _settings.Temperature = ParseDouble(TemperatureBox.Text, 0.2, 0.05, 2.0);
 
