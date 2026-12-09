@@ -139,12 +139,16 @@ public sealed class OcrService : IDisposable
         if (_runtimesPinned) return;
         _runtimesPinned = true;
 
+        var baseDir = AppContext.BaseDirectory;
         var system32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
 
         foreach (var name in SystemRuntimes)
         {
-            // 用完整路径，确保拿到的是 System32 里的版本，不会被 exe 目录里的同名文件截胡
-            LoadLibrary(Path.Combine(system32, name));
+            // 优先钉随包发的那份（构建时铺在 exe 目录）。目标机的 System32 里可能还是
+            // 14.2x 的老版本，把它钉进进程会让 llama.dll 在 llama_backend_init 里直接崩。
+            // 包里的版本是 14.52，Paddle 用同一份也兼容（CRT 向前兼容）。
+            var local = Path.Combine(baseDir, name);
+            LoadLibrary(File.Exists(local) ? local : Path.Combine(system32, name));
         }
     }
 

@@ -133,6 +133,7 @@ public partial class App : Application
 
             NativeBackend.Prepare(Settings.GpuLayerCount);
             Write(log, "2. llama 后端: " + NativeBackend.Label + " (" + Mem() + ")");
+            Write(log, "2b. 实际库: " + NativeBackend.LibraryPath);
 
             var modelParams = new LLama.Common.ModelParams(Settings.ModelPath)
             {

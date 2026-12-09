@@ -8,7 +8,7 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>LocalLingo</AssemblyName>
     <RootNamespace>LocalLingo</RootNamespace>
-    <Version>1.2.0</Version>
+    <Version>1.2.4</Version>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -43,6 +43,10 @@
     Windows 加载 DLL 时 exe 目录优先级最高，于是 llama.dll / ggml.dll 也拿到了这套旧运行时，
     llama_backend_init 直接 0xC0000005 崩溃（截图识别后紧接着翻译必现）。
     这里在构建后把这些文件挪进 ocr\ 子目录，OCR 初始化时再用 SetDllDirectory 临时指过去。
+
+    mklml.dll（92 MB）看着没人导入，但 Paddle 3.x 是用 dlopen/dynamic_loader 在运行时
+    才去拿的，导入表里查不到。删了就直接 PreconditionNotMetError（error code 126），
+    所以必须留着。
   -->
   <ItemGroup>
     <PaddleNativeFile Include="concrt140.dll;libiomp5md.dll;mkldnn.dll;mklml.dll;msvcp140.dll;msvcp140_1.dll;msvcp140_2.dll;opencv_world470.dll;paddle_inference.dll;paddle_yt_common.dll;paddle_yt_phi.dll;tbb12.dll;tbbmalloc.dll;tbbmalloc_proxy.dll;vcamp140.dll;vccorlib140.dll;vcomp140.dll;vcruntime140.dll;vcruntime140_1.dll;yaml-cpp.dll;ytcputools.exe" />
@@ -64,6 +68,27 @@
     </ItemGroup>
     <Move SourceFiles="@(_PaddleToMovePublish)" DestinationFolder="$(PublishDir)ocr" OverwriteReadOnlyFiles="true"
           Condition="Exists('%(FullPath)')" ContinueOnError="true" />
+  </Target>
+
+  <!--
+    OCR 资源裁剪。CreateEngine 只用 PP-OCRv6 的两个档位：
+      快速（默认）= tiny det+rec，精确 = small det+rec，cls 关掉。
+    v5 系列、英文 rec、表格识别的 SLANet 都是 NuGet 包整包铺进来的，本项目没接，
+    留着白占 42 MB。
+  -->
+  <ItemGroup>
+    <UnusedOcrModelDir Include="PP-OCRv5_mobile_cls_infer;PP-OCRv5_mobile_det_infer;PP-OCRv5_mobile_rec_infer;en_PP-OCRv5_mobile_rec_infer;SLANet_infer" />
+    <UnusedOcrFile Include="en_dict.txt;table_structure_dict_ch.txt" />
+  </ItemGroup>
+
+  <Target Name="TrimOcrAssets" AfterTargets="Build">
+    <RemoveDir Directories="@(UnusedOcrModelDir->'$(OutDir)inference\%(Identity)')" ContinueOnError="true" />
+    <Delete Files="@(UnusedOcrFile->'$(OutDir)inference\%(Identity)')" ContinueOnError="true" />
+  </Target>
+
+  <Target Name="TrimOcrAssetsPublish" AfterTargets="Publish">
+    <RemoveDir Directories="@(UnusedOcrModelDir->'$(PublishDir)inference\%(Identity)')" ContinueOnError="true" />
+    <Delete Files="@(UnusedOcrFile->'$(PublishDir)inference\%(Identity)')" ContinueOnError="true" />
   </Target>
 
   <!--
@@ -106,6 +131,68 @@
     <Copy SourceFiles="@(CudaRuntimeFile)" DestinationFolder="$(PublishDir)runtimes\win-x64\native\cuda13"
           SkipUnchangedFiles="true"
           Condition="Exists('$(PublishDir)runtimes\win-x64\native\cuda13')" />
+  </Target>
+
+  <!--
+    VC143 运行时随包发。
+    目标机没装 VC++ 2015-2022 可再发行组件、或者系统里还是 14.2x 的时候，llama.dll
+    （VS2022 17.x 编的，要 14.4x+）会在 llama_backend_init 里直接崩掉，连托管异常都没有，
+    现象就是「双击翻译，进程没了，日志停在 2b」。
+    两个位置都放：
+      1. 各后端目录 —— llama.dll 靠 ALTERED_SEARCH_PATH 从自己目录拿；
+      2. exe 根目录 —— OcrService.PinSystemRuntimes 优先钉这里的版本，而不是 System32 的旧版。
+    Paddle 的旧运行时已经被挪进 ocr\，两边目录隔离，各用各的。
+  -->
+  <ItemGroup>
+    <VcRuntimeFile Include="native\vcredist\x64\*.dll" />
+    <LlamaBackendDir Include="avx;avx2;avx512;noavx;vulkan;cuda13;cuda12" />
+  </ItemGroup>
+
+  <Target Name="CopyVcRuntime" AfterTargets="Build">
+    <ItemGroup>
+      <_VcBackendDir Include="@(LlamaBackendDir->'$(OutDir)runtimes\win-x64\native\%(Identity)')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(VcRuntimeFile)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(VcRuntimeFile)" DestinationFolder="%(_VcBackendDir.Identity)"
+          SkipUnchangedFiles="true" Condition="Exists('%(_VcBackendDir.Identity)')" />
+  </Target>
+
+  <Target Name="CopyVcRuntimePublish" AfterTargets="Publish">
+    <ItemGroup>
+      <_VcBackendDirPublish Include="@(LlamaBackendDir->'$(PublishDir)runtimes\win-x64\native\%(Identity)')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(VcRuntimeFile)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(VcRuntimeFile)" DestinationFolder="%(_VcBackendDirPublish.Identity)"
+          SkipUnchangedFiles="true" Condition="Exists('%(_VcBackendDirPublish.Identity)')" />
+  </Target>
+  <!--
+    单文件发布会把 runtimes\win-x64\native\* 和 Paddle 的原生库全部塞进 exe，
+    LLamaSharp / PaddleOCRSharp 按相对路径加载时找不到，启动即报 native library 加载失败。
+    这里拦一道，避免以后不小心又把 PublishSingleFile 打开。
+  -->
+  <Target Name="GuardAgainstSingleFile" BeforeTargets="Publish">
+    <Error Condition="'$(PublishSingleFile)' == 'true'"
+           Text="不能使用 PublishSingleFile：LLamaSharp 与 PaddleOCRSharp 依赖输出目录里的原生库子目录（runtimes\win-x64\native\avx2 等）。请在发布配置里把 PublishSingleFile 设为 false。" />
+  </Target>
+
+  <!--
+    分发包：整目录 1.2 GB 直接拷太劝退，压成 zip 大约一半。
+    cublasLt64_13.dll 441 MB 是 FatBin，压缩率只有 19%，光它就能省 350 MB；
+    zip 解压后结构和 PublishDir 完全一致，拿到就能跑，不用再改配置。
+    不想每次发布都等压缩：dotnet publish -p:MakePublishZip=false
+  -->
+  <PropertyGroup>
+    <MakePublishZip Condition="'$(MakePublishZip)' == ''">true</MakePublishZip>
+    <PublishZipName>LocalLingo-$(Version)-win-x64</PublishZipName>
+  </PropertyGroup>
+
+  <Target Name="ZipPublishOutput" AfterTargets="Publish" Condition="'$(MakePublishZip)' == 'true'">
+    <PropertyGroup>
+      <_PublishZipPath>$([System.IO.Path]::GetFullPath('$(PublishDir)..\$(PublishZipName).zip'))</_PublishZipPath>
+    </PropertyGroup>
+    <Delete Files="$(_PublishZipPath)" ContinueOnError="true" />
+    <ZipDirectory SourceDirectory="$(PublishDir)" DestinationFile="$(_PublishZipPath)" Overwrite="true" />
+    <Message Importance="high" Text="分发包已生成: $(_PublishZipPath)" />
   </Target>
 
 </Project>

@@ -1,6 +1,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
+using LLama.Native;
 
 namespace LocalLingo.Services;
 
@@ -40,6 +41,18 @@ internal static class NativeBackend
 
     /// <summary>生效后端对应的目录名（cuda13 / vulkan / avx2 …），用于日志和对比测试。</summary>
     public static string BackendDir { get; private set; } = "";
+
+    /// <summary>实际交给 LLamaSharp 的 llama.dll 完整路径，排查原生加载问题时看它。</summary>
+    public static string LibraryPath { get; private set; } = "";
+
+    /// <summary>
+    /// CPU 特性快照。avx512 那份库吃 ILLEGAL_INSTRUCTION 时，光看「后端=CPU AVX512」
+    /// 分不清到底是哪条扩展缺，把判断依据直接落盘。
+    /// </summary>
+    public static string CpuFeatures { get; } =
+        $"{Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER")} | " +
+        $"avx512f={Avx512F.IsSupported} bw={Avx512BW.IsSupported} dq={Avx512DQ.IsSupported} " +
+        $"cd={Avx512CD.IsSupported} avx2={Avx2.IsSupported}";
 
     /// <summary>
     /// 环境变量 LOCALLINGO_BACKEND 可以强制指定后端（cuda13 / cuda12 / vulkan / cpu / avx2 …），
@@ -82,6 +95,7 @@ internal static class NativeBackend
                         IsGpu = true;
                         Label = label;
                         BackendDir = dirName;
+                        PinLibrary(dir);
                         return;
                     }
                 }
@@ -94,11 +108,42 @@ internal static class NativeBackend
             {
                 BackendDir = Path.GetFileName(cpuDir);
                 Label = "CPU " + BackendDir.ToUpperInvariant();
+                PinLibrary(cpuDir);
             }
         }
         catch
         {
             // 预加载失败时交给 LLamaSharp 自己再找一次
+        }
+    }
+
+    /// <summary>
+    /// 把 LLamaSharp 的加载器钉在我们选定的那份库上。
+    ///
+    /// NativeApi 的静态构造里会装一个 DllImportResolver，自己按 AVX 等级去挑
+    /// runtimes\win-x64\native\{avx512,avx2,…} 下的 llama.dll；而各后端目录里的
+    /// ggml-base / ggml 是不同构建（cuda13 那份 649 KB，CPU 那几份 666 KB），
+    /// 同名不同路径的 DLL 在 Windows 上可以同时映射两份，于是 llama_backend_init
+    /// 会看到两套互不认识的 backend registry，直接 0xC0000005。
+    ///
+    /// 所以预加载完必须显式告诉它用哪个文件，别让它再挑一个。
+    /// </summary>
+    private static void PinLibrary(string dir)
+    {
+        var llama = Path.Combine(dir, "llama.dll");
+        if (!File.Exists(llama)) return;
+
+        var mtmd = Path.Combine(dir, "mtmd.dll");
+        try
+        {
+            NativeLibraryConfig.All.WithLibrary(llama, File.Exists(mtmd) ? mtmd : null);
+            LibraryPath = llama;
+        }
+        catch (InvalidOperationException)
+        {
+            // LibraryHasLoaded 已经是 true（NativeApi 静态构造跑过了），配置改不动。
+            // 这时只能指望预加载顺序恰好一致，留个标记方便从日志里认出来。
+            LibraryPath = "(已锁定) " + llama;
         }
     }
 
@@ -177,7 +222,15 @@ internal static class NativeBackend
 
     private static string DetectInstructionSet()
     {
-        if (Avx512F.IsSupported) return "avx512";
+        // 默认走 avx2，不自动选 avx512。
+        //
+        // llama.cpp 的 avx512 那份用的是较新的 EVEX 指令（实测在只支持 AVX512F+BW+DQ 的
+        // CPU 上，llama_backend_init 阶段直接 ILLEGAL_INSTRUCTION，进程当场没，连日志都留不下）。
+        // .NET 的 Avx512F/BW/DQ 只覆盖了这几个特性位，查不到 AVX512-FP16 / VNNI / VBMI，
+        // 所以「特性位齐全」推不出「这份库能跑」。zen4 缺 FP16、不少至强缺 VNNI，都是这个坑。
+        //
+        // avx2 与 avx512 在 1.8B Q8 上实测差 10% 上下，AVX512 还有降频抵消一部分，
+        // 不值得拿「双击没反应」去换。想试可以设 LOCALLINGO_BACKEND=avx512。
         if (Avx2.IsSupported) return "avx2";
         if (Avx.IsSupported) return "avx";
         return "noavx";

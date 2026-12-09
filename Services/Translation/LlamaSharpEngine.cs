@@ -59,6 +59,7 @@ public sealed class LlamaSharpEngine : ITranslationEngine
             var loaded = await Task.Run(() =>
             {
                 NativeBackend.Prepare(gpuLayers);
+                TraceBackend(gpuLayers);
                 NativeLog.Capture(); // 抓加载期的原生日志，用来核对 GPU 到底有没有真的用上
 
                 var mp = new ModelParams(path)
@@ -224,4 +225,25 @@ public sealed class LlamaSharpEngine : ITranslationEngine
     }
 
     public void Dispose() => Unload();
+
+    /// <summary>
+    /// 原生初始化前的现场快照。llama_backend_init 出事是 0xC0000005，走不到托管异常处理，
+    /// 进程直接没——只能事前把「这次用哪份库」落盘，崩完看 backend.log 就知道走到哪一步。
+    /// </summary>
+    private static void TraceBackend(int gpuLayers)
+    {
+        try
+        {
+            Directory.CreateDirectory(SettingsService.DataDirectory);
+            File.AppendAllText(
+                Path.Combine(SettingsService.DataDirectory, "backend.log"),
+                $"[{DateTime.Now:HH:mm:ss}] GPU 层数={gpuLayers} · 后端={NativeBackend.Label} · " +
+                $"库={NativeBackend.LibraryPath}{Environment.NewLine}" +
+                $"    CPU: {NativeBackend.CpuFeatures}{Environment.NewLine}");
+        }
+        catch
+        {
+            // 记不上就算了，别影响主流程
+        }
+    }
 }

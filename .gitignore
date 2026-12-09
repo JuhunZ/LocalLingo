@@ -363,3 +363,5 @@ MigrationBackup/
 FodyWeavers.xsd
 # CUDA 运行时（cublas64_13 / cublasLt64_13，约 500 MB，从 nvidia-cublas 轮子解出来放这里）
 native/cuda13/*.dll
+# VC143 运行时（从本机 System32 收集，构建时复制进发布目录，不进仓库）
+native/vcredist/**/*.dll
