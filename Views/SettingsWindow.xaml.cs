@@ -1,0 +1,290 @@
+using System.IO;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using LocalLingo.Models;
+using LocalLingo.Services;
+using LocalLingo.Services.Translation;
+
+namespace LocalLingo.Views;
+
+public partial class SettingsWindow : Window
+{
+    private readonly AppSettings _settings;
+    private EngineKind _engineKind;
+
+    public AppSettings? Result { get; private set; }
+
+    public SettingsWindow(AppSettings settings)
+    {
+        InitializeComponent();
+
+        _settings = settings;
+        _engineKind = settings.Engine;
+
+        ModelPathBox.Text = settings.ModelPath;
+
+        var pathDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(280) };
+        pathDebounce.Tick += (_, _) =>
+        {
+            pathDebounce.Stop();
+            UpdateModelHint();
+        };
+        ModelPathBox.TextChanged += (_, _) =>
+        {
+            pathDebounce.Stop();
+            pathDebounce.Start();
+        };
+        GpuLayersBox.Text = settings.GpuLayerCount.ToString();
+        ContextSizeBox.Text = settings.ContextSize.ToString();
+        ThreadsBox.Text = settings.Threads.ToString();
+        MaxTokensBox.Text = settings.MaxTokens.ToString();
+        TemperatureBox.Text = settings.Temperature.ToString("0.0#");
+
+        ServerUrlBox.Text = settings.ServerUrl;
+        ServerModelBox.Text = settings.ServerModel;
+        ApiKeyBox.Text = settings.ApiKey;
+
+        HotkeyBox.Text = settings.Hotkey;
+
+        TopmostCheck.IsChecked = settings.AlwaysOnTop;
+        HideOnBlurCheck.IsChecked = settings.HideOnBlur;
+        AutoCopyCheck.IsChecked = settings.AutoCopyResult;
+        AutoStartCheck.IsChecked = settings.AutoStart;
+
+        UpdateEngineButtons();
+        UpdateModelHint();
+
+        // 焦点落到第一个按钮时 ScrollViewer 会把它 BringIntoView 到顶部，导致标题被裁掉
+        SettingsScroll.AddHandler(FrameworkElement.RequestBringIntoViewEvent,
+            new RequestBringIntoViewEventHandler(OnRequestBringIntoView), true);
+
+        // 布局完成后再把滚动位置拉回顶部（焦点触发的 BringIntoView 在类处理器里已经执行过）
+        var resetScroll = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        resetScroll.Tick += (_, _) =>
+        {
+            resetScroll.Stop();
+            _suppressBringIntoView = false;
+            SettingsScroll.ScrollToTop();
+        };
+        resetScroll.Start();
+    }
+
+    private bool _suppressBringIntoView = true;
+
+    private void OnRequestBringIntoView(object sender, RequestBringIntoViewEventArgs e)
+    {
+        if (_suppressBringIntoView) e.Handled = true;
+    }
+
+    private void UpdateEngineButtons()
+    {
+        EngineLocalButton.Tag = _engineKind == EngineKind.Embedded ? "on" : "off";
+        EngineHttpButton.Tag = _engineKind == EngineKind.OpenAiCompatible ? "on" : "off";
+    }
+
+    private void UpdateModelHint()
+    {
+        var path = ModelPathBox.Text.Trim();
+
+        if (string.IsNullOrEmpty(path))
+        {
+            ModelHint.Text = "还没有选择模型文件。GGUF 模型可以从 HuggingFace / ModelScope 下载后放到任意目录。";
+            ResetGpuHint();
+            return;
+        }
+
+        var info = new FileInfo(path);
+        if (!info.Exists)
+        {
+            ModelHint.Text = "路径不存在，请重新选择。";
+            ResetGpuHint();
+            return;
+        }
+
+        var sizeText = $"{info.Length / 1024.0 / 1024.0 / 1024.0:F2} GB";
+        var summary = GgufReader.TryRead(path);
+
+        if (summary == null)
+        {
+            ModelHint.Text = $"已找到模型：{info.Name}（{sizeText}）· 读不到 GGUF 头部信息";
+            ResetGpuHint();
+            return;
+        }
+
+        var arch = string.IsNullOrWhiteSpace(summary.Architecture) || summary.Architecture == "unknown"
+            ? ""
+            : $" · {summary.Architecture}";
+
+        ModelHint.Text = summary.BlockCount > 0
+            ? $"已找到模型：{info.Name}（{sizeText}{arch}）· 共 {summary.BlockCount} 层"
+            : $"已找到模型：{info.Name}（{sizeText}{arch}）";
+
+        ApplyGpuHint(summary.BlockCount);
+    }
+
+    private void ResetGpuHint()
+    {
+        GpuLayersLabel.Text = "GPU 层数（0 = 纯 CPU）";
+        GpuLayersHint.Text = string.Empty;
+        GpuLayersHint.Visibility = Visibility.Collapsed;
+    }
+
+    private void ApplyGpuHint(int maxLayers)
+    {
+        if (maxLayers <= 0)
+        {
+            GpuLayersLabel.Text = "GPU 层数（0 = 纯 CPU）";
+            GpuLayersHint.Text = "没读到这个模型的层数，GPU 层数交给 llama.cpp 自己判断。";
+            GpuLayersHint.Visibility = Visibility.Visible;
+            return;
+        }
+
+        GpuLayersLabel.Text = "GPU 层数（0 = 纯 CPU）";
+
+        var core = $"该模型共 {maxLayers} 层：0 = 纯 CPU，填 {maxLayers}（或 99 等更大值）表示全部卸载到 GPU，显存吃紧就填一半左右。保存后需重启程序生效。";
+
+        GpuLayersHint.Text = NativeBackend.HasGpuBackend()
+            ? core
+            : core + "\n当前只装了 CPU 后端，改这里不会变快——想上 GPU 请改用接口模式接本机服务，或给项目加 LLamaSharp.Backend.Cuda12 后端包。";
+
+        GpuLayersBox.ToolTip = GpuLayersHint.Text;
+        GpuLayersHint.Visibility = Visibility.Visible;
+    }
+
+    private void EngineLocal_Click(object sender, RoutedEventArgs e)
+    {
+        _engineKind = EngineKind.Embedded;
+        UpdateEngineButtons();
+    }
+
+    private void EngineHttp_Click(object sender, RoutedEventArgs e)
+    {
+        _engineKind = EngineKind.OpenAiCompatible;
+        UpdateEngineButtons();
+    }
+
+    private void Browse_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "选择 GGUF 模型",
+            Filter = "GGUF 模型 (*.gguf)|*.gguf|所有文件 (*.*)|*.*",
+            CheckFileExists = true
+        };
+
+        if (dialog.ShowDialog(this) == true)
+        {
+            ModelPathBox.Text = dialog.FileName;
+            UpdateModelHint();
+        }
+    }
+
+    private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left) return;
+
+        try
+        {
+            DragMove();
+        }
+        catch
+        {
+            // ignored
+        }
+    }
+
+    private void HotkeyBox_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        e.Handled = true;
+
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+
+        if (key is Key.LeftAlt or Key.RightAlt or Key.LeftCtrl or Key.RightCtrl
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin
+            or Key.None or Key.ImeProcessed)
+        {
+            return;
+        }
+
+        var modifiers = Keyboard.Modifiers;
+        if (modifiers == ModifierKeys.None)
+        {
+            HotkeyHint.Text = "快捷键至少要带一个修饰键（Alt / Ctrl / Shift / Win）。";
+            return;
+        }
+
+        var builder = new StringBuilder();
+        if (modifiers.HasFlag(ModifierKeys.Control)) builder.Append("Ctrl+");
+        if (modifiers.HasFlag(ModifierKeys.Alt)) builder.Append("Alt+");
+        if (modifiers.HasFlag(ModifierKeys.Shift)) builder.Append("Shift+");
+        if (modifiers.HasFlag(ModifierKeys.Windows)) builder.Append("Win+");
+        builder.Append(KeyName(key));
+
+        HotkeyBox.Text = builder.ToString();
+        HotkeyHint.Text = $"按 {builder} 呼出或收起翻译窗口。回车立即翻译，Shift+回车换行，Esc 收起。";
+    }
+
+    private static string KeyName(Key key) => key switch
+    {
+        >= Key.D0 and <= Key.D9 => ((int)key - (int)Key.D0).ToString(),
+        >= Key.NumPad0 and <= Key.NumPad9 => "NumPad" + ((int)key - (int)Key.NumPad0),
+        _ => key.ToString()
+    };
+
+    private void Save_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.Engine = _engineKind;
+        _settings.ModelPath = ModelPathBox.Text.Trim();
+        _settings.GpuLayerCount = ParseInt(GpuLayersBox.Text, 0, 0, 999);
+        _settings.ContextSize = ParseInt(ContextSizeBox.Text, 4096, 512, 131072);
+        _settings.Threads = ParseInt(ThreadsBox.Text, 0, 0, 128);
+        _settings.MaxTokens = ParseInt(MaxTokensBox.Text, 512, 32, 8192);
+        _settings.Temperature = ParseDouble(TemperatureBox.Text, 0.2, 0.05, 2.0);
+
+        _settings.ServerUrl = ServerUrlBox.Text.Trim();
+        _settings.ServerModel = ServerModelBox.Text.Trim();
+        _settings.ApiKey = ApiKeyBox.Text.Trim();
+
+        if (HotkeyService.TryParse(HotkeyBox.Text.Trim(), out _, out _))
+        {
+            _settings.Hotkey = HotkeyBox.Text.Trim();
+        }
+
+
+        _settings.AlwaysOnTop = TopmostCheck.IsChecked == true;
+        _settings.HideOnBlur = HideOnBlurCheck.IsChecked == true;
+        _settings.AutoCopyResult = AutoCopyCheck.IsChecked == true;
+        _settings.AutoStart = AutoStartCheck.IsChecked == true;
+
+        try
+        {
+            AutoStart.Set(_settings.AutoStart);
+        }
+        catch
+        {
+            // 写注册表失败不影响其它设置
+        }
+
+        SettingsService.Save(_settings);
+        Result = _settings;
+        DialogResult = true;
+    }
+
+    private static int ParseInt(string text, int fallback, int min, int max)
+    {
+        return int.TryParse(text.Trim(), out var value) ? Math.Clamp(value, min, max) : fallback;
+    }
+
+    private static double ParseDouble(string text, double fallback, double min, double max)
+    {
+        return double.TryParse(text.Trim(), out var value) ? Math.Clamp(value, min, max) : fallback;
+    }
+
+    private void Cancel_Click(object sender, RoutedEventArgs e) => DialogResult = false;
+
+    private void Exit_Click(object sender, RoutedEventArgs e) => App.Quit();
+}
