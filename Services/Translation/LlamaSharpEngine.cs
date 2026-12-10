@@ -144,16 +144,21 @@ public sealed class LlamaSharpEngine : ITranslationEngine
     }
 
     public async Task<string> TranslateAsync(string userPrompt, Action<string>? onDelta,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, int? maxTokensOverride = null)
     {
         var executor = _executor ?? throw new TranslationException("模型尚未加载完成。");
         var s = _settings;
 
         var prompt = _templateAvailable ? userPrompt : PromptBuilder.RawPrompt(userPrompt);
 
+        // 多候选是「一次生成、多段输出」，预算按条数放大，否则第 3 条经常被截断；
+        // 批量翻译的预算由调用方按段数估好直接传进来
+        var maxTokens = maxTokensOverride
+                        ?? Math.Min(8192, s.MaxTokens * TranslationService.NormalizeCandidateCount(s.CandidateCount));
+
         var inferenceParams = new InferenceParams
         {
-            MaxTokens = s.MaxTokens,
+            MaxTokens = maxTokens,
             AntiPrompts = new List<string> { "<|im_end|>", "<|eot_id|>", "<|endoftext|>", "</s>", "<|end|>", "<|eot|>" },
             SamplingPipeline = new DefaultSamplingPipeline
             {

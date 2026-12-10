@@ -8,11 +8,17 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>LocalLingo</AssemblyName>
     <RootNamespace>LocalLingo</RootNamespace>
-    <Version>1.2.4</Version>
+    <Version>1.4.0</Version>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <SelfContained>false</SelfContained>
+    <!--
+      发布必须自包含（目标机不装 .NET / ASP.NET Core）。这里不能写 SelfContained=false：
+      一旦显式关掉，FrameworkReference 的 Microsoft.AspNetCore.App 会被跳过框架打包，
+      发布目录看着是自包含（runtimeconfig 里有 NETCore + WindowsDesktop），但 Kestrel
+      一个程序集都没带——程序能开，接口静默起不来。
+    -->
+    <PublishSelfContained>true</PublishSelfContained>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\LocalLingo.ico</ApplicationIcon>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
@@ -36,6 +42,16 @@
     -->
     <PackageReference Include="Paddle.Runtime.win_x64" Version="3.3.0.1" />
     <PackageReference Include="System.Speech" Version="8.0.0" />
+  </ItemGroup>
+
+  <!--
+    浏览器扩展用的本地 HTTP 接口。用 Kestrel 而不是 HttpListener：
+    HttpListener 走 http.sys，非管理员需要一个 netsh urlacl 预留，开机自启（普通权限）会直接 Access denied；
+    Kestrel 是纯 socket 绑定回环地址，不需要 ACL 也不需要管理员。
+    自包含发布会多带一份 ASP.NET Core 运行时，约 12 MB。
+  -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
   <!--
@@ -176,13 +192,25 @@
   </Target>
 
   <!--
+    发布目录里必须有 Kestrel —— 浏览器接口靠它。
+    踩过的坑：`dotnet publish` 在仓库根目录会挑到 LocalLingo.slnx（解决方案级发布），
+    这种情况下 PublishSelfContained 不生效，Microsoft.AspNetCore.App 整个框架都不会被打包，
+    而且不报错：程序能启动、端口不监听、error.log 什么都不留。
+    所以发布完检查一眼，缺了就直接失败，别让这种包流出去。
+  -->
+  <Target Name="GuardAgainstMissingAspNetCoreRuntime" AfterTargets="Publish">
+    <Error Condition="!Exists('$(PublishDir)Microsoft.AspNetCore.Server.Kestrel.Core.dll')"
+           Text="发布目录里没有 Microsoft.AspNetCore.App（Kestrel 缺失），浏览器接口会静默起不来。原因通常是发布了解决方案而不是项目：请用 dotnet publish LocalLingo.csproj -c Release -p:Platform=x64 。" />
+  </Target>
+
+  <!--
     分发包：整目录 1.2 GB 直接拷太劝退，压成 zip 大约一半。
     cublasLt64_13.dll 441 MB 是 FatBin，压缩率只有 19%，光它就能省 350 MB；
     zip 解压后结构和 PublishDir 完全一致，拿到就能跑，不用再改配置。
     不想每次发布都等压缩：dotnet publish -p:MakePublishZip=false
   -->
   <PropertyGroup>
-    <MakePublishZip Condition="'$(MakePublishZip)' == ''">true</MakePublishZip>
+    <MakePublishZip Condition="'$(MakePublishZip)' == ''">false</MakePublishZip>
     <PublishZipName>LocalLingo-$(Version)-win-x64</PublishZipName>
   </PropertyGroup>
 

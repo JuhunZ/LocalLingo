@@ -4,13 +4,14 @@
 
 界面是深色无边框浮窗：顶部一排图标（置顶 / 引擎 / 历史 / 设置），中间输入区，单行语言条，下方译文卡片。关闭窗口只是收进托盘，程序继续在后台等热键。
 
-**当前版本 1.2.4** · Windows 10 / 11 x64 · .NET 10 · 纯离线
+**当前版本 1.4.0** · Windows 10 / 11 x64 · .NET 10 · 纯离线
 
 ## 功能
 
 **翻译**
 
 - **流式输出**：边生成边显示，不等整段结束
+- **多译文候选**：一次生成里让模型给出 2–4 条措辞不同的译文（设置里可选，默认 3 条），译文卡片下方出现 `1 / 2 / 3` 切换，`Ctrl+数字` 也能切；模型只给出一条时不会出现切换行
 - **性能指标**：译文标题行显示首字延迟与生成速度（如「首字 47 ms · 78 tok/s」），悬停可看 token 数与总耗时
 - **语言对**：15 种语言 + 自动识别，一键交换；识别结果与目标语言相同时自动反向翻译
 - **不闪空白**：翻下一段时旧译文留在原位（标题改为「上一次的译文」并降低透明度），新结果第一个 token 到达才替换
@@ -36,6 +37,11 @@
 - **GPU 加速**：按 CUDA 13 → Vulkan → CPU 的顺序自动挑第一个可用的后端，无需手动选择
 - **接口模式**：也支持 OpenAI 兼容接口（llama-server / LM Studio / Ollama / vLLM），跑大模型更省事
 
+**接口**
+
+- **浏览器扩展后端**：常驻监听 `127.0.0.1:5180`，配套 Chrome 扩展做整页翻译；批量接口一次请求翻 8 段，编号对不上自动降级逐段（见[浏览器接口](#浏览器接口chrome-扩展)）
+- **只绑回环 + 令牌**：局域网访问不到，普通网页也拿不到数据；令牌首次启动自动生成，可在设置里复制 / 轮换
+
 ## 环境
 
 - **发布包**：自包含（self-contained），解压双击 `LocalLingo.exe` 即可运行，目标机不需要装 .NET、Python 或 CUDA Toolkit
@@ -47,17 +53,19 @@
 ```bash
 # 编译
 dotnet build -c Release
-# 产物：bin/Release/net10.0-windows/win-x64/LocalLingo.exe
+# 产物：bin/x64/Release/net10.0-windows/win-x64/LocalLingo.exe
 
 # 发布（自包含，同时生成分发包 zip）
-dotnet publish -c Release -p:Platform=x64
-# 发布目录：bin/x64/Release/net10.0-windows/win-x64/publish/win-x64/
-# 分发包：  bin/x64/Release/net10.0-windows/win-x64/publish/LocalLingo-1.2.4-win-x64.zip
+dotnet publish LocalLingo.csproj -c Release -p:Platform=x64 -p:MakePublishZip=true
+# 发布目录：bin/x64/Release/net10.0-windows/win-x64/publish/
+# 分发包：  bin/x64/Release/net10.0-windows/win-x64/LocalLingo-1.4.0-win-x64.zip
 ```
 
-发布时必须整目录分发。**不能开 `PublishSingleFile`**：LLamaSharp 与 PaddleOCRSharp 都按相对路径加载原生库（`runtimes\win-x64\native\avx2\llama.dll`、`ocr\paddle_inference.dll`），单文件发布会把这些目录拍平进 exe，运行时直接报 native library 加载失败。csproj 里的 `GuardAgainstSingleFile` 会在发布前拦下这个配置。
+发布目录本身就是能直接跑的分发包，整目录拷走即可。`MakePublishZip` 默认 false（压缩约 46 秒），要 zip 就显式传 `-p:MakePublishZip=true`。
 
-不想每次发布都等压缩（约 46 秒）可以加 `-p:MakePublishZip=false`。
+发布必须整目录分发。**不能开 `PublishSingleFile`**：LLamaSharp 与 PaddleOCRSharp 都按相对路径加载原生库（`runtimes\win-x64\native\avx2\llama.dll`、`ocr\paddle_inference.dll`），单文件发布会把这些目录拍平进 exe，运行时直接报 native library 加载失败。csproj 里的 `GuardAgainstSingleFile` 会在发布前拦下这个配置。
+
+发布还要指定**项目**（`LocalLingo.csproj`），不要在仓库根目录直接 `dotnet publish`——那里会挑到 `LocalLingo.slnx` 走解决方案级发布，这种情况下 `PublishSelfContained` 不生效，`Microsoft.AspNetCore.App` 整个框架在打包时被跳过，而且不报错：程序能启动、端口不监听、`error.log` 里一片空白。csproj 的 `GuardAgainstMissingAspNetCoreRuntime` 会在发布结束时检查 `Microsoft.AspNetCore.Server.Kestrel.Core.dll`，缺了就直接失败。
 
 > 仓库里不含二进制运行时：`native/cuda13/*.dll`（cublas）和 `native/vcredist/x64/*.dll`（VC143 运行时）都在 `.gitignore` 里。新克隆的代码可以直接编译运行（缺 cublas 会自动退到 Vulkan，VC 运行时缺省用系统自带的），但要产出和正式包一致的目录，需要按下面两节自己补齐。
 
@@ -88,7 +96,10 @@ dotnet publish -c Release -p:Platform=x64
 | `Enter` | 翻译 |
 | `Shift+Enter` | 换行 |
 | `Esc` | 收起窗口 / 取消截图选区 |
+| `Ctrl+1`…`4` | 在译文的第 1–4 条候选之间切换 |
 | `Ctrl+A` / `C` / `X` | 全选 / 复制 / 剪切（走纯 Win32 剪贴板，见常见问题） |
+
+**多候选**：设置里「译文候选」选 2–4 条后，提示词会要求模型在一次回答里给编号列表（`1. … 2. … 3. …`），程序按编号拆成多条。切到哪条，复制 / 朗读 / 交换语言都用哪条。选「1 条」就是原来的单结果，耗时也回到原样。
 
 **截图翻译**：按 `Alt+W` → 屏幕变暗 → 拖框选中要翻译的文字 → 松开鼠标。识别结果自动填进输入框并开始翻译。右键或 `Esc` 取消；选区小于 8×8 像素视为取消。
 
@@ -101,7 +112,99 @@ dotnet publish -c Release -p:Platform=x64
 - 取词通常 0.2–0.5 秒（其中前 300 ms 在等你松开 `Alt`）
 - 全局热键会在目标程序之前拿到按键，若某个软件正好用 `Alt+1`，把划词热键换掉
 
-**设置项**：引擎（内置 GGUF / 接口）、模型路径、GPU 层数、上下文长度、线程数、最大输出 token、温度、接口地址 / 模型名 / API Key、三组快捷键、四项开关（置顶、失焦隐藏、自动复制、截图识别优先速度）、开机自启。
+**设置项**：引擎（内置 GGUF / 接口）、模型路径、GPU 层数、上下文长度、线程数、最大输出 token、温度、译文候选条数、接口地址 / 模型名 / API Key、三组快捷键、四项开关（置顶、失焦隐藏、自动复制、截图识别优先速度）、开机自启。
+
+## 浏览器接口（Chrome 扩展）
+
+程序内置一个只监听回环地址的 HTTP 接口，给浏览器扩展做整页翻译。扩展是瘦客户端——不带模型、不带引擎，只负责切段落、调接口、把译文贴回 DOM。
+
+设置 → **浏览器接口**：开关、端口（默认 5180）、访问令牌（复制 / 轮换）。关闭后扩展会一直连不上。
+
+### 端点
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/v1/health` | 应用名、版本、引擎、模型文件名、GPU 后端、模型是否已加载、端口，以及全局的 `source` / `target`（扩展的「跟随全局」靠这两项） |
+| POST | `/v1/translate` | 单段同步翻译，给划词气泡用 |
+| POST | `/v1/translate/batch` | 批量（一次最多 32 段、总字符 ≤12000），网页翻译走它 |
+
+```bash
+TOKEN=设置里复制的那串
+
+curl -s http://127.0.0.1:5180/v1/health -H "X-LocalLingo-Token: $TOKEN"
+
+curl -s -X POST http://127.0.0.1:5180/v1/translate \
+  -H "content-type: application/json" -H "X-LocalLingo-Token: $TOKEN" \
+  -d '{"text":"Please review the attached invoice before Friday.","target":"zh"}'
+
+curl -s -X POST http://127.0.0.1:5180/v1/translate/batch \
+  -H "content-type: application/json" -H "X-LocalLingo-Token: $TOKEN" \
+  -d '{"segments":["First paragraph.","Second paragraph."],"target":"zh"}'
+```
+
+```json
+// 批量响应：translations 与请求 segments 一一对应，空串原样留在原位
+{ "translations": ["...","..."], "source": "en", "target": "zh",
+  "stats": { "firstTokenMs": 217, "tokens": 104, "totalMs": 3032, "tokensPerSecond": 36.9 },
+  "degraded": false }
+```
+
+字段缺省：`source` 不填按 `auto`，`target` 不填按设置里的目标语言。候选数固定按 1 条生成——页面上只显示一条，多生成两条纯属白烧 token。
+
+### 几个设计点
+
+- **批量合并**：一次 prompt 里按 `[1] [2] …` 编号塞多段，模型逐段对齐输出，程序用编号把译文对回原段落。省掉 N-1 次 prefill，也避免把每段的首字延迟叠加 N 遍。实测 6 段约 3 s（RTX 4060 + Hy-MT2-7B-Q4_K_M，首字 217 ms）
+- **`degraded: true`**：编号数量或顺序对不上时整批退回逐段翻译，宁可慢也不把错位的译文贴到错的段落上；现场（模型原始输出）记在 `batch.log`
+- **语言判定按批算**：按字符数加权取多数，而不是把段落拼起来判——一篇英文文章里夹一句中文引用，拼起来判会把整批翻成反方向
+- **取消就是断连接**：扩展 abort 请求 / 关掉标签页会触发 `RequestAborted`，直接中断推理；没有额外的取消接口
+- **限流与边界**：请求体 ≤1 MB，单段 ≤8000 字符，单批 ≤32 段；超了返回 400/413
+
+### 为什么用 Kestrel 而不是 HttpListener
+
+`HttpListener` 走 http.sys，非管理员必须先 `netsh http add urlacl` 预留，否则开机自启（普通权限）一启动就 `Access denied`。Kestrel 是纯 socket 绑定，不需要 ACL 也不需要提权；代价是自包含发布多带一份 ASP.NET Core 运行时，约 12 MB。
+
+### 安装（开发者模式）
+
+扩展就在仓库的 `extension/` 目录，不打包、不上商店：
+
+1. Chrome 打开 `chrome://extensions`，右上角开「开发者模式」；
+2. 「加载已解压的扩展程序」→ 选仓库里的 `extension` 目录；
+3. 点扩展图标，把 LocalLingo 设置 → 浏览器接口里的**令牌**粘进去（首次装完会自动打开这一页）；
+4. 任意网页按 `Alt+T`，或点弹窗里的「翻译此页」。
+
+**它能做什么**
+
+- **段落级双语对照**：按「最近的非 inline 祖先」切段（`<p>Hello <a>world</a> again</p>` 算一段，不会被链接切断），译文接在原文后面
+- **样式保真**：不套容器、不重排原文，只给每个文本节点加一个行内 `<font>` 包裹，译文用 `<font>` 而不是 `<span>`——现代 CSS 框架几乎不会命中 `font` 标签，站点样式不会被我们的选择器顶掉。除 `display` / `white-space` / `text-indent` 外不加 `!important`
+- **按容器类型决定插哪**：flex / grid 容器里的译文插到容器**后面**（否则会变成新的 flex item，把一行挤成两列）；`td` / `li` 里插在最后一个原文节点之后（不会多出一个单元格或列表项）
+- **横排控件行用「原地包裹」**：`flex-direction: row` 容器里的短文字（标题里的仓库名、`Built by`、统计标签）会被包进一个行内 `<font>`，原文和译文**共用一个盒子**——条目数不变，`flex-wrap` 的行不会被多挤出一个 item、把头像顶到下一行
+- **浮动 / 绝对定位的盒子也按行内处理**：`float` 会把 `inline-block` 块化成 `block`，这类盒子的宽度由内容决定，塞块级译文会把内容挤成两行（`★ 25 stars today` 那种），所以它们走和行内一样的插入方式
+- **「文字 + 头像串」按占位符拆开裹住**：`Built by` + 一串头像这种标签，模型会用省略号占位（`由……构建`），程序按省略号把译文劈成前后两半，分别插到头像**外层**的前后，得到 `由 ●●●● 构建`；模型没给占位符、或锚点里没头像可裹时整段跳过，不输出 `由...构建` 这种残句
+- **链接不会丢**：文字整个落在链接里（`📖 Readme` 这种图标 + 标题、整段就是一个链接的提交信息）时，译文插进链接**内部**并保持行内，图标和译文同一行、译文天然可点；句中链接则按原文链接文字在译文里定位后包回 `<a>`，链接文字被翻掉时单独翻一次再匹配
+- **跟随全局**：目标语言选「跟随全局」时，扩展通过 `/v1/health` 读应用里设的语言（缓存 60 秒），改应用设置不用改扩展
+- **悬浮球**：可选开关，右下角一个 36px 小球，可拖动、位置记住；点击切换译文/原文，翻译中边框呼吸、完成后变绿并显示「原」
+- **翻译缓存**：可选开关（默认开）。键名是 `hash(目标语言|原文)`，FNV-1a 存 `chrome.storage.local`，内存里是 Map，命中是 O(1)；写盘防抖 3 秒、上限 4000 条，超了砍掉最旧的一半。实测同一页面二次翻译 6.4s → 0.5s
+- **视口优先**：`IntersectionObserver` 先翻首屏，滚到哪翻到哪，不会一次把整页几百段全塞进队列
+- **去重 + 缓存**：同页重复文案只发一次请求；译文按 `hash(原文|目标语言)` 存在 `chrome.storage.local`，二次打开同一页几乎零请求
+- **动态页**：`MutationObserver` 防抖 600 ms，只处理新增节点（SPA 可用）
+- **划词**：选中文字 → 右键「用 LocalLingo 翻译选中文本」→ 页内气泡，`Esc` 关闭
+- **两种呈现**：双语对照（默认）、只看译文（隐藏原文）；单击某条译文可单独折叠它上面的原文；「译文左侧加绿杠」是可选开关，默认关（加杠会改缩进）
+- **还原**：弹窗「还原原文」或再按一次 `Alt+T`，DOM 不留痕迹（包装层、`data-lling-state`、样式类全部清掉）
+- **进度**：扩展图标徽标显示已完成段数
+
+**它的边界**
+
+- 只翻主文档，iframe 里的内容不动（`all_frames: false`）
+- `pre` / `code` / `button` / 输入框不翻——译文塞进按钮会把控件撑变形
+- 已经是目标语言的段落跳过（按字符集做启发式判断），中英混排文章里中文段落保持原样
+- 被 CSS 定死高度的容器（如 `height: 40px; overflow: hidden`）里加译文仍可能被裁，这是原文容器自己的约束
+
+### 扩展侧要点
+
+- `host_permissions` 写 `http://127.0.0.1:5180/*`；**fetch 放在 service worker 里**，它有 host_permissions 豁免，不做 CORS 检查；放在 content script 里会被当作页面 Origin，要走预检
+- 换端口要同步改扩展的 host_permissions（或改用 `optional_host_permissions` 运行时申请）
+- 已装扩展但程序没开：`/v1/health` 连不上是连接被拒，令牌错是 401——两者足够区分「没启动」和「令牌不对」
+- 普通网页的 Origin 不回 CORS 头，配合令牌，页面上随便一段 JS 白嫖不了本机模型
 
 ## 性能
 
@@ -157,6 +260,12 @@ dotnet build -c Release
 
 **VC 运行时**：`native/vcredist/x64/` 收 8 个 VC143 文件（约 1.4 MB，从 System32 拷的 14.52），构建时复制到 exe 根目录和每个后端目录。根目录那份给 `PinSystemRuntimes()` 用，后端目录那份给 `llama.dll` 按自身目录解析——目标机 CRT 太旧时会崩在 `llama_backend_init`，且留不下任何托管异常。
 
+### 多候选的代价
+
+候选不是把推理跑 N 遍：同一次生成里让模型吐编号列表，只多花输出 token，首字延迟不变。本机（RTX 4060 + Hy-MT2-7B-Q4_K_M）实测一句 45 字的英文，**3 条候选端到端 1.2–1.3 s、首字约 105 ms、37 tok/s**。
+
+`max_tokens` 会自动按候选条数放大（上限 8192），否则第 3 条容易被截断；选「1 条」时不放大、提示词也不带编号要求，行为和之前完全一样。
+
 ### 自己压测
 
 ```bat
@@ -205,6 +314,18 @@ LocalLingo.exe --selftest
 
 它会在后台走完「OCR → 加载模型 → trim」并记录每阶段内存，结果写到 `%AppData%\LocalLingo\selftest.log`，最后一行 `RESULT: PASS` 表示整条链路正常。注意它会真的加载一次模型（占显存），已有实例在跑时建议先退出。
 
+### 多候选自检
+
+换模型 / 改提示词后想确认「模型到底会不会按编号给多条」：
+
+```bash
+LocalLingo.exe --candidates
+```
+
+跑三段固定文本，把原文、耗时、拆出的每条候选、以及流式实际显示的文字写进 `%AppData%\LocalLingo\candidates.log`。`候选: 1` 说明这个模型不按编号输出（界面上也就不会有切换行）。
+
+界面排版的自检是 `LocalLingo.exe --uitest`：真跑一次翻译，把主窗口截图存成 `uitest.png`、设置窗口存成 `uitest-settings.png`，用来核对候选行的间距与选中态。
+
 ## 配置与数据
 
 都在 `%AppData%\LocalLingo\`：
@@ -216,8 +337,11 @@ LocalLingo.exe --selftest
 | `error.log` | 未处理异常日志 |
 | `bench.log` | `--bench` 的后端与速度结果 |
 | `selftest.log` | `--selftest` 的分阶段内存与链路检查 |
+| `candidates.log` | `--candidates` 的多候选取样结果 |
+| `uitest.log` / `uitest.png` / `uitest-settings.png` | `--uitest` 的界面自检日志与截图 |
 | `selection.log` | 划词取词的排查记录（前台窗口、是否管理员、耗时） |
 | `backend.log` | 每次加载模型前记录选中的后端与库路径 |
+| `batch.log` | 网页批量翻译编号解析失败时的原始输出（只在降级时追加） |
 
 删除 `settings.json` 即恢复默认。
 
@@ -230,15 +354,20 @@ Services/          SettingsService / HistoryService / HotkeyService（多组热�
                    ClipboardService（纯 Win32 剪贴板）/ MemoryTrimmer / ScreenHelper / SpeechService
                    NativeBackend（后端选择 + 原生库锁定）/ GgufReader（读头部层数）
                    LanguageCatalog / LanguageDetector / TrayIcon（Shell_NotifyIcon）
+Services/Api/      LocalApiServer（Kestrel 宿主 + 令牌中间件）/ ApiContracts（DTO）
 Services/Translation/
                    ITranslationEngine        引擎抽象
                    LlamaSharpEngine          内置 GGUF 推理（LLamaSharp + StatelessExecutor）
                    OpenAiCompatibleEngine    OpenAI 兼容接口（SSE 流式）
-                   TranslationService        引擎调度、语言判定、串行排队
-                   PromptBuilder             提示词（混元 MT 格式）
+                   TranslationService        引擎调度、语言判定、串行排队、批量合并
+                   PromptBuilder             提示词（混元 MT 格式 / 多候选编号格式 / 网页批量编号格式）
+                   CandidateParser           把流式的编号列表拆成多条候选，只让第一条边生成边显示
+                   BatchParser               把网页批量输出按 [n] 拆回段落，对不上就报失败
                    NativeLog                 抓取加载期原生日志，校准实际 offload 层数
 Views/             MainWindow（浮窗）/ SettingsWindow / HistoryWindow / ScreenshotWindow
                    TrayMenuWindow（托盘右键菜单，自绘以贴合深色主题）
+extension/         Chrome 扩展（MV3）：manifest + service worker + content script + popup
+extension/test/    端到端自测脚手架（CDP 驱动无头 Chrome，见该目录的 README）
 Themes/Dark.xaml   深色样式表
 Assets/            图标（LocalLingo.ico + 多尺寸 png，由 build_icon.py 生成）
 ocr/               构建时移入的 PaddleOCR 原生库（隔离它自带的旧 VC 运行时）
@@ -263,6 +392,14 @@ Paddle 自带的 VC 运行时（14.28）会顶掉 `llama.dll` 需要的系统版
 
 排查可以跑 `LocalLingo.exe --selftest`，输出 `RESULT: PASS` 表示「OCR → 加载 llama 后端」这条链路正常。
 
+**扩展连不上本地接口**
+按顺序看：
+
+1. 设置 → 浏览器接口是否勾选；`netstat -ano | findstr 5180` 有没有 `127.0.0.1:5180` 在监听
+2. 端口被别的程序占了：`error.log` 里会有「本地接口启动失败」。换一个端口保存（会立即重启监听），扩展那边地址跟着改
+3. 令牌不对返回 401，端口不对/程序没启动是连接被拒——两者能区分开
+4. `curl http://127.0.0.1:5180/v1/health -H "X-LocalLingo-Token: 令牌"` 通就说明服务正常，问题在扩展侧（`host_permissions` 里的端口没改、fetch 写在了 content script 里）
+
 **快捷键没反应**
 `Alt+Q` / `Alt+W` / `Alt+1` 都可能被其它程序占用（输入法、IDE、浏览器菜单）。去设置里换一个组合；保存时会提示注册失败，状态栏会指明是哪一组没注册上。三组热键各自独立，可以分别改。
 
@@ -278,7 +415,7 @@ Paddle 自带的 VC 运行时（14.28）会顶掉 `llama.dll` 需要的系统版
 先确认按 `Alt+W` 后屏幕有没有变暗：变暗说明热键正常，此时拖框要拖出至少 8×8 像素；没变暗就是热键被别的程序抢了，去设置里换一组。识别空白区域或纯图形不会返回文字。若日志里出现 `paddle_inference.dll` 加载失败，多半是发布目录被裁剪过——`ocr\` 子目录必须和 exe 一起分发。
 
 **为什么发布目录这么大**
-1.2 GB 的构成：`runtimes/native/cuda13` 625 MB（`cublasLt64_13.dll` 441 MB + `ggml-cuda.dll` 135 MB + `cublas64_13.dll` 43 MB）、`ocr` 315 MB（PaddleOCR 推理引擎）、`inference` 37 MB、自包含 .NET 运行时约 150 MB。压缩后分发包 707 MB——`cublasLt` 是 FatBin，压缩率只有 19%，光它就能省 350 MB。
+1.2 GB 的构成：`runtimes/native/cuda13` 625 MB（`cublasLt64_13.dll` 441 MB + `ggml-cuda.dll` 135 MB + `cublas64_13.dll` 43 MB）、`ocr` 315 MB（PaddleOCR 推理引擎）、`inference` 37 MB、自包含 .NET 运行时约 150 MB、ASP.NET Core 运行时约 22 MB（浏览器接口用的 Kestrel，87 个程序集）。压缩后分发包 707 MB——`cublasLt` 是 FatBin，压缩率只有 19%，光它就能省 350 MB。
 
 `inference\` 下只保留 `PP-OCRv6_tiny_*`（快速档）和 `PP-OCRv6_small_*`（精确档），`PP-OCRv5_mobile_*`、`SLANet_infer` 由构建目标自动删掉。`mklml.dll`（92 MB）看着没人引用，但 Paddle 3.x 是运行时 `dlopen` 的，删了直接报 error code 126，别动。
 
@@ -306,6 +443,9 @@ Windows 剪贴板是全局独占资源。早期版本走 WPF 的 `Clipboard` API
 - 一个进程只能固定一种原生后端（CPU 或 GPU），切换需要重启程序
 - 单实例保护：已有实例在跑时再双击 exe 会直接退出，唤出窗口要用热键或托盘图标
 - 内置模式同一时间只跑一个推理：新输入会打断上一次生成（llama.cpp 在下一个 token 边界停止）
+- 浏览器接口和主窗口共用这同一个推理闸门：整页批量翻译进行中按 `Alt+Q` 的请求会排在后面，反之亦然
+- 扩展只翻主文档（`all_frames: false`），iframe / 跨域嵌入的内容不翻
+- 扩展的令牌存在 `chrome.storage.local`，明文；它只对本机回环接口有效，泄露面限于本机
 - 语言自动识别是启发式的（按字符集判断），混排文本可能被判成主要语言
 - 截图选区按主显示器的缩放比例换算坐标；多显示器且各屏缩放比例不同时，副屏上的选区可能偏移几个像素
 - 历史记录不设上限，但每次新增都会整体重写 `history.json`，条目上千后写入会变慢

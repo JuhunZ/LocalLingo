@@ -36,6 +36,9 @@ public partial class MainWindow : Window
     private string _lastResultHeader = "";
     private string _lastRequestText = "";
     private string _lastResult = "";
+    private IReadOnlyList<string> _candidates = Array.Empty<string>();
+    private readonly List<Button> _candidateChips = new();
+    private int _candidateIndex;
     private bool _exiting;
     private bool _trayHintShown;
 
@@ -61,6 +64,9 @@ public partial class MainWindow : Window
         };
 
         SetupClipboardCommands();
+
+        // Ctrl+1…4 在候选之间切换（输入框聚焦时也生效）
+        PreviewKeyDown += OnWindowPreviewKeyDown;
 
         Loaded += OnLoaded;
         Closing += OnClosing;
@@ -429,6 +435,9 @@ public partial class MainWindow : Window
         ResultStats.Text = string.Empty;
         ResultStats.Visibility = Visibility.Collapsed;
 
+        // 候选属于上一段文字，新请求一开始就收掉，等结果回来再按实际条数重建
+        ClearCandidates();
+
         // 上一次的译文继续摆在下面，等新结果第一个 token 到达时才替换（见 FlushBuffer）
         _pendingClear = ResultBox.Text.Length > 0;
         ResultBox.Opacity = _pendingClear ? 0.55 : 1;
@@ -465,6 +474,7 @@ public partial class MainWindow : Window
             _lastResult = result.Text;
             _lastResultHeader = $"译文 · {LanguageCatalog.Display(result.TargetLanguage)}";
             ResultHeader.Text = _lastResultHeader;
+            ShowCandidates(result.Candidates);
             ShowStats(result.Stats);
             SetStatus(null);
 
@@ -545,7 +555,110 @@ public partial class MainWindow : Window
         ResultStats.Text = string.Empty;
         ResultStats.Visibility = Visibility.Collapsed;
         ResultCard.Visibility = Visibility.Collapsed;
+        ClearCandidates();
         SetStatus(null);
+    }
+
+    // ================= 候选译文 =================
+
+    /// <summary>
+    /// 展示候选切换。只有一条候选（模型没给多条）时整行不出现，保持原来的单结果界面。
+    /// </summary>
+    private void ShowCandidates(IReadOnlyList<string> candidates)
+    {
+        _candidates = candidates;
+        _candidateIndex = 0;
+        _candidateChips.Clear();
+        CandidatePanel.Children.Clear();
+
+        if (candidates.Count < 2)
+        {
+            CandidatePanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        CandidatePanel.Children.Add(new TextBlock
+        {
+            Text = "候选",
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 2, 0),
+            Foreground = (Brush)FindResource("TextMutedBrush")
+        });
+
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            var index = i;
+            var chip = new Button
+            {
+                Content = (i + 1).ToString(),
+                Style = (Style)FindResource("CandidateChip"),
+                Margin = new Thickness(4, 0, 0, 0),
+                ToolTip = $"候选 {i + 1}：{Preview(candidates[i])}"
+            };
+
+            chip.Click += (_, _) => SelectCandidate(index);
+            CandidatePanel.Children.Add(chip);
+            _candidateChips.Add(chip);
+        }
+
+        UpdateCandidateSelection();
+        CandidatePanel.Visibility = Visibility.Visible;
+    }
+
+    private void SelectCandidate(int index)
+    {
+        if (index < 0 || index >= _candidates.Count) return;
+
+        _candidateIndex = index;
+        ResultBox.Text = _candidates[index];
+        ResultBox.Opacity = 1;
+        _pendingClear = false;
+        _lastResult = _candidates[index];
+        UpdateCandidateSelection();
+        SetStatus($"候选 {index + 1} / {_candidates.Count}");
+    }
+
+    private void UpdateCandidateSelection()
+    {
+        for (var i = 0; i < _candidateChips.Count; i++)
+        {
+            _candidateChips[i].Tag = i == _candidateIndex ? "on" : "off";
+        }
+    }
+
+    private void ClearCandidates()
+    {
+        _candidates = Array.Empty<string>();
+        _candidateChips.Clear();
+        _candidateIndex = 0;
+        CandidatePanel.Children.Clear();
+        CandidatePanel.Visibility = Visibility.Collapsed;
+    }
+
+    private static string Preview(string text)
+    {
+        var flat = text.Replace("\r", " ").Replace("\n", " ").Trim();
+        return flat.Length <= 80 ? flat : flat[..80] + "…";
+    }
+
+    /// <summary>Ctrl+1…4：在多条候选之间切换。</summary>
+    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_candidates.Count < 2) return;
+        if ((Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) != ModifierKeys.Control) return;
+
+        var index = e.Key switch
+        {
+            >= Key.D1 and <= Key.D9 => (int)e.Key - (int)Key.D1,
+            >= Key.NumPad1 and <= Key.NumPad9 => (int)e.Key - (int)Key.NumPad1,
+            _ => -1
+        };
+
+        if (index < 0 || index >= _candidates.Count) return;
+
+        e.Handled = true;
+        SelectCandidate(index);
     }
 
     // ================= 语言 =================
@@ -852,6 +965,7 @@ public partial class MainWindow : Window
         App.Settings = settings;
         App.Translator.ApplySettings(settings);
         App.Ocr.ApplyMode(settings.OcrFastMode);
+        App.Api?.Reconfigure();
 
         if (settings.Engine == EngineKind.OpenAiCompatible)
         {
@@ -951,4 +1065,8 @@ public partial class MainWindow : Window
         PlaceholderText.Visibility = InputBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         CharCountText.Text = InputBox.Text.Length > 0 ? InputBox.Text.Length.ToString() : string.Empty;
     }
+
+    // ---- UI 自检钩子（--uitest） ----
+    public Task TranslateNowAsync() => TranslateAsync(force: true);
+    public int CandidateCount => _candidates.Count;
 }

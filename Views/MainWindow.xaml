@@ -142,6 +142,7 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
                     <Grid Grid.Row="0">
@@ -162,6 +163,10 @@
                              IsReadOnly="True" TextWrapping="Wrap" MaxHeight="220"
                              VerticalScrollBarVisibility="Auto" Margin="0,6,0,0"
                              Foreground="{StaticResource TextPrimaryBrush}" FontSize="15" />
+
+                    <!-- 候选切换：模型给出多条译文时才出现（见 ShowCandidates） -->
+                    <WrapPanel x:Name="CandidatePanel" Grid.Row="2" Margin="0,9,0,0"
+                               Visibility="Collapsed" />
                 </Grid>
             </Border>
 

@@ -1,0 +1,72 @@
+/* 译文样式。
+   原则：除了「怎么排」这件事，其余全部继承原样式。
+   不给 font-size / color / font-family 加 !important——站点自己的规则应该照样生效；
+   只有 display / white-space / text-indent 必须钉死，否则译文会被站点 CSS 打回行内、
+   或者继承 nowrap 撑破容器。 */
+
+.lling-tr {
+  display: block !important;
+  margin: 0.5em 0 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: none !important;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  text-indent: 0 !important;
+  white-space: normal !important;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+/* 行内译文：标题里的仓库名、Built by、统计标签这类「一行里的一个片段」。
+   必须留在行内，否则会把那一行撑高，图标和头像就被挤到下一行去了。 */
+.lling-tr[data-inline] {
+  display: inline !important;
+  margin: 0 0 0 0.35em !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: inherit !important;
+}
+
+/* 可选：左侧绿杠，默认关闭（打开会改变缩进，和「保留原样式」有冲突） */
+html.lling-mark .lling-tr {
+  border-left: 2px solid rgba(46, 212, 122, 0.85) !important;
+  padding-left: 0.55em !important;
+}
+
+/* 行内「原地包裹」的外层：保持 inline，占住原文本节点的位置 */
+.lling-pair {
+  display: inline;
+}
+
+/* 只看译文 */
+html.lling-replace .lling-src {
+  display: none !important;
+}
+
+/* 原地包裹里的原文：只在只看译文 / 折叠时藏掉，译文留着 */
+html.lling-replace .lling-orig,
+.lling-folded .lling-orig {
+  display: none !important;
+}
+
+/* 原文藏起来之后，译文顶上那点间距也没意义了，去掉才和原页面等高 */
+html.lling-replace .lling-tr,
+.lling-folded .lling-tr {
+  margin-top: 0 !important;
+}
+
+
+
+/* 原文藏起来后，行内译文前面的间距也没有存在的意义了 */
+html.lling-replace .lling-tr[data-inline],
+.lling-folded .lling-tr[data-inline] {
+  margin-left: 0 !important;
+}
+
+/* 单击某条译文，单独折叠它对应的原文 */
+.lling-folded .lling-src {
+  display: none !important;
+}

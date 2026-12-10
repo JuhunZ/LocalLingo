@@ -15,6 +15,7 @@ public partial class SettingsWindow : Window
 {
     private readonly AppSettings _settings;
     private EngineKind _engineKind;
+    private int _candidateCount;
 
     public AppSettings? Result { get; private set; }
 
@@ -24,6 +25,7 @@ public partial class SettingsWindow : Window
 
         _settings = settings;
         _engineKind = settings.Engine;
+        _candidateCount = TranslationService.NormalizeCandidateCount(settings.CandidateCount);
 
         ModelPathBox.Text = settings.ModelPath;
 
@@ -58,7 +60,15 @@ public partial class SettingsWindow : Window
         OcrFastCheck.IsChecked = settings.OcrFastMode;
         AutoStartCheck.IsChecked = settings.AutoStart;
 
+        ApiEnabledCheck.IsChecked = settings.ApiEnabled;
+        ApiPortBox.Text = settings.ApiPort.ToString();
+        ApiTokenBox.Text = settings.ApiToken;
+        ApiEnabledCheck.Checked += (_, _) => UpdateApiHint();
+        ApiEnabledCheck.Unchecked += (_, _) => UpdateApiHint();
+        UpdateApiHint();
+
         UpdateEngineButtons();
+        UpdateCandidateButtons();
         UpdateModelHint();
 
         // 焦点落到第一个按钮时 ScrollViewer 会把它 BringIntoView 到顶部，导致标题被裁掉
@@ -164,6 +174,27 @@ public partial class SettingsWindow : Window
         UpdateEngineButtons();
     }
 
+    private void UpdateCandidateButtons()
+    {
+        Candidate1Button.Tag = _candidateCount == 1 ? "on" : "off";
+        Candidate2Button.Tag = _candidateCount == 2 ? "on" : "off";
+        Candidate3Button.Tag = _candidateCount == 3 ? "on" : "off";
+        Candidate4Button.Tag = _candidateCount == 4 ? "on" : "off";
+    }
+
+    private void CandidateCount_Click(object sender, RoutedEventArgs e)
+    {
+        _candidateCount = sender switch
+        {
+            var button when button == Candidate1Button => 1,
+            var button when button == Candidate2Button => 2,
+            var button when button == Candidate3Button => 3,
+            _ => 4
+        };
+
+        UpdateCandidateButtons();
+    }
+
     private void EngineHttp_Click(object sender, RoutedEventArgs e)
     {
         _engineKind = EngineKind.OpenAiCompatible;
@@ -247,8 +278,44 @@ public partial class SettingsWindow : Window
         _ => key.ToString()
     };
 
-    private void Save_Click(object sender, RoutedEventArgs e)
+    // ================= 浏览器接口 =================
+
+    private void ApiField_Changed(object sender, TextChangedEventArgs e) => UpdateApiHint();
+
+    private void UpdateApiHint()
     {
+        if (ApiHint == null) return;
+
+        var port = ParseInt(ApiPortBox.Text, 5180, 1024, 65535);
+        var address = $"http://127.0.0.1:{port}";
+
+        ApiHint.Text = ApiEnabledCheck.IsChecked == true
+            ? $"监听 {address}（只绑回环，局域网访问不到）。扩展首次安装时把这个地址和上面的令牌填进去；健康检查：{address}/v1/health 。改端口后保存会立即重启监听，扩展那边的地址也要跟着改。"
+            : "接口已关闭，扩展会一直连不上。勾选后保存即开始监听。";
+    }
+
+    private void CopyToken_Click(object sender, RoutedEventArgs e)
+    {
+        var token = ApiTokenBox.Text.Trim();
+        if (token.Length == 0) return;
+
+        if (ClipboardService.TrySetText(token))
+        {
+            ApiHint.Text = "令牌已复制到剪贴板。";
+        }
+        else
+        {
+            ApiHint.Text = $"复制失败：{ClipboardService.LastError}";
+        }
+    }
+
+    private void RotateToken_Click(object sender, RoutedEventArgs e)
+    {
+        ApiTokenBox.Text = SettingsService.NewApiToken();
+        ApiHint.Text = "已生成新令牌，保存后生效（旧令牌立刻失效，扩展里要重新粘贴）。";
+    }
+
+    private void Save_Click(object sender, RoutedEventArgs e)    {
         _settings.Engine = _engineKind;
         _settings.ModelPath = ModelPathBox.Text.Trim();
         _settings.GpuLayerCount = ParseInt(GpuLayersBox.Text, 0, 0, 999);
@@ -256,6 +323,7 @@ public partial class SettingsWindow : Window
         _settings.Threads = ParseInt(ThreadsBox.Text, 0, 0, 128);
         _settings.MaxTokens = ParseInt(MaxTokensBox.Text, 512, 32, 8192);
         _settings.Temperature = ParseDouble(TemperatureBox.Text, 0.2, 0.05, 2.0);
+        _settings.CandidateCount = TranslationService.NormalizeCandidateCount(_candidateCount);
 
         _settings.ServerUrl = ServerUrlBox.Text.Trim();
         _settings.ServerModel = ServerModelBox.Text.Trim();
@@ -282,6 +350,10 @@ public partial class SettingsWindow : Window
         _settings.AutoCopyResult = AutoCopyCheck.IsChecked == true;
         _settings.OcrFastMode = OcrFastCheck.IsChecked == true;
         _settings.AutoStart = AutoStartCheck.IsChecked == true;
+
+        _settings.ApiEnabled = ApiEnabledCheck.IsChecked == true;
+        _settings.ApiPort = ParseInt(ApiPortBox.Text, 5180, 1024, 65535);
+        _settings.ApiToken = ApiTokenBox.Text.Trim();
 
         try
         {

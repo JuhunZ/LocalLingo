@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Threading;
 using LocalLingo.Models;
 using LocalLingo.Services;
+using LocalLingo.Services.Api;
 using LocalLingo.Services.Translation;
 using LocalLingo.Views;
 
@@ -17,6 +18,7 @@ public partial class App : Application
     public static HistoryService History { get; private set; } = null!;
     public static TranslationService Translator { get; private set; } = null!;
     public static OcrService Ocr { get; private set; } = null!;
+    public static LocalApiServer? Api { get; private set; }
     public static MainWindow? Shell { get; private set; }
     public static TrayIcon? Tray { get; private set; }
 
@@ -40,6 +42,7 @@ public partial class App : Application
         DispatcherUnhandledException += OnUnhandledException;
 
         Settings = SettingsService.Load();
+        SettingsService.EnsureApiToken(Settings);
         History = new HistoryService();
         Translator = new TranslationService(Settings);
         Ocr = new OcrService();
@@ -57,7 +60,19 @@ public partial class App : Application
             return;
         }
 
+        if (e.Args.Any(a => a.Equals("--candidates", StringComparison.OrdinalIgnoreCase)))
+        {
+            _ = RunCandidateProbeAsync();
+            return;
+        }
+
         Shell = new MainWindow();
+
+        if (e.Args.Any(a => a.Equals("--uitest", StringComparison.OrdinalIgnoreCase)))
+        {
+            _ = RunUiTestAsync();
+            return;
+        }
 
         // 托盘图标：窗口关掉只是隐藏，托盘才是常驻入口。
         // 建不出来（比如资源管理器还没起来）也不影响主流程，只是少了个入口。
@@ -76,6 +91,11 @@ public partial class App : Application
             Tray = null;
             LogError("托盘图标初始化失败", ex);
         }
+
+        // 浏览器扩展用的本地接口。--silent（开机自启）也要起来，否则扩展永远连不上。
+        // 端口占用 / 权限问题都在 StartAsync 内部记日志，不影响主流程。
+        Api = new LocalApiServer(() => Settings, Translator);
+        Api.Start();
 
         if (!silent)
         {
@@ -240,10 +260,127 @@ public partial class App : Application
         }
     }
 
+    /// <summary>多候选自检：跑几段真实文本，把原始输出、拆出的候选、流式显示写进 candidates.log。</summary>
+    private static async Task RunCandidateProbeAsync()
+    {
+        var log = Path.Combine(SettingsService.DataDirectory, "candidates.log");
+        Directory.CreateDirectory(SettingsService.DataDirectory);
+        File.WriteAllText(log, "");
+
+        static void Write(string path, string line) =>
+            File.AppendAllText(path, line + Environment.NewLine);
+
+        var samples = new[]
+        {
+            "The quick brown fox jumps over the lazy dog.",
+            "Please review the attached invoice before Friday.",
+            "你好，很高兴认识你。"
+        };
+
+        try
+        {
+            Write(log, $"后端 : {NativeBackend.Label}");
+            Write(log, $"候选 : {Settings.CandidateCount}");
+
+            foreach (var sample in samples)
+            {
+                var streamed = new System.Text.StringBuilder();
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+
+                var result = await Translator.TranslateAsync(
+                    sample, "auto", Settings.TargetLanguage,
+                    piece => streamed.Append(piece), null, CancellationToken.None);
+
+                watch.Stop();
+
+                Write(log, "");
+                Write(log, $"原文 : {sample}");
+                Write(log, $"耗时 : {watch.ElapsedMilliseconds} ms · {result.Stats.Detail}");
+                Write(log, $"候选 : {result.Candidates.Count}");
+                for (var i = 0; i < result.Candidates.Count; i++)
+                {
+                    Write(log, $"  [{i + 1}] {result.Candidates[i].Replace("\n", "⏎")}");
+                }
+
+                Write(log, $"流式 : {streamed.ToString().Replace("\n", "⏎")}");
+            }
+
+            Write(log, "");
+            Write(log, "RESULT: PASS");
+        }
+        catch (Exception ex)
+        {
+            Write(log, "RESULT: FAIL " + ex);
+        }
+
+        Current.Dispatcher.Invoke(() => Current.Shutdown());
+    }
+
+    /// <summary>UI 自检：真跑一次翻译，把窗口截图落到 uitest.png，用来核对候选切换行的排版。</summary>
+    private static async Task RunUiTestAsync()
+    {
+        var log = Path.Combine(SettingsService.DataDirectory, "uitest.log");
+        Directory.CreateDirectory(SettingsService.DataDirectory);
+        File.WriteAllText(log, "");
+
+        static void Write(string line) =>
+            File.AppendAllText(Path.Combine(SettingsService.DataDirectory, "uitest.log"), line + Environment.NewLine);
+
+        try
+        {
+            var shell = Shell!;
+            shell.ShowAndFocus();
+            await Task.Delay(400);
+
+            shell.InputBox.Text = "Please review the attached invoice before Friday.";
+            await shell.TranslateNowAsync();
+            await Task.Delay(800);
+            shell.UpdateLayout();
+            await Task.Delay(200);
+
+            Write($"候选数: {shell.CandidateCount}");
+            Write($"结果: {shell.ResultBox.Text}");
+
+            Capture((FrameworkElement)shell.Content, "uitest.png");
+
+            // 设置窗口也截一张：新增的「译文候选」卡片排版
+            var settings = new SettingsWindow(Settings.Clone());
+            settings.Show();
+            await Task.Delay(500);
+            (settings.FindName("Candidate3Button") as FrameworkElement)?.BringIntoView();
+            await Task.Delay(300);
+            Capture((FrameworkElement)settings.Content, "uitest-settings.png");
+            settings.Close();
+
+            Write("RESULT: PASS");
+        }
+        catch (Exception ex)
+        {
+            Write("RESULT: FAIL " + ex);
+        }
+
+        Current.Dispatcher.Invoke(() => Current.Shutdown());
+    }
+
+    private static void Capture(FrameworkElement element, string fileName)
+    {
+        element.UpdateLayout();
+
+        var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(
+            (int)Math.Ceiling(element.ActualWidth), (int)Math.Ceiling(element.ActualHeight),
+            96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+        bitmap.Render(element);
+
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+
+        using var stream = File.Create(Path.Combine(SettingsService.DataDirectory, fileName));
+        encoder.Save(stream);
+    }
+
     private static void TrimWorkingSet() => MemoryTrimmer.Trim();
 
-    private static void LogError(string title, Exception ex)
-    {
+    public static void LogError(string title, Exception ex)    {
         try
         {
             Directory.CreateDirectory(SettingsService.DataDirectory);
@@ -284,6 +421,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        Api?.Stop();
         Tray?.Dispose();
         Translator?.Dispose();
         Ocr?.Dispose();

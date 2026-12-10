@@ -166,6 +166,68 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- 译文候选 -->
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="译文候选" Style="{StaticResource SectionTitle}" />
+
+                            <TextBlock Text="每次翻译产出几条可切换的译文" Style="{StaticResource FieldLabel}" />
+                            <StackPanel Orientation="Horizontal">
+                                <Button x:Name="Candidate1Button" Style="{StaticResource SegmentButton}"
+                                        Content="1 条（关闭）" Padding="14,6" Click="CandidateCount_Click" />
+                                <Button x:Name="Candidate2Button" Style="{StaticResource SegmentButton}"
+                                        Content="2 条" Padding="14,6" Margin="6,0,0,0" Click="CandidateCount_Click" />
+                                <Button x:Name="Candidate3Button" Style="{StaticResource SegmentButton}"
+                                        Content="3 条" Padding="14,6" Margin="6,0,0,0" Click="CandidateCount_Click" />
+                                <Button x:Name="Candidate4Button" Style="{StaticResource SegmentButton}"
+                                        Content="4 条" Padding="14,6" Margin="6,0,0,0" Click="CandidateCount_Click" />
+                            </StackPanel>
+
+                            <TextBlock Style="{StaticResource Hint}" Margin="0,9,0,0"
+                                       Text="候选来自同一次生成里的编号列表，不是把推理跑 N 遍，所以耗时只随输出变长（token 预算会自动按条数放大）。译文卡片下方会出现 1 / 2 / 3 切换，Ctrl+数字 也能直接切；模型只给出一条时不会出现切换。" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 浏览器接口 -->
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="浏览器接口" Style="{StaticResource SectionTitle}" />
+
+                            <CheckBox x:Name="ApiEnabledCheck" Style="{StaticResource DarkCheckBox}"
+                                      Content="启动时监听本地接口（Chrome 扩展靠它翻译网页）" />
+
+                            <Grid Margin="0,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="96" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                                    <TextBlock Text="端口" Style="{StaticResource FieldLabel}" />
+                                    <TextBox x:Name="ApiPortBox" Style="{StaticResource FieldTextBox}" Height="34"
+                                             TextChanged="ApiField_Changed" />
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="1" Margin="8,0,8,0">
+                                    <TextBlock Text="访问令牌（扩展里粘贴这个）" Style="{StaticResource FieldLabel}" />
+                                    <TextBox x:Name="ApiTokenBox" Style="{StaticResource FieldTextBox}" Height="34"
+                                             IsReadOnly="True" />
+                                </StackPanel>
+
+                                <Button Grid.Column="2" Content="复制" Style="{StaticResource GhostButton}"
+                                        Padding="12,5" Height="34" VerticalAlignment="Bottom"
+                                        Margin="0,0,0,0" Click="CopyToken_Click" />
+                                <Button Grid.Column="3" Content="轮换" Style="{StaticResource GhostButton}"
+                                        Padding="12,5" Height="34" VerticalAlignment="Bottom"
+                                        Margin="6,0,0,0" Click="RotateToken_Click" />
+                            </Grid>
+
+                            <TextBlock x:Name="ApiHint" Style="{StaticResource Hint}" Margin="0,8,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
                     <!-- 交互 -->
                     <Border Style="{StaticResource Card}">
                         <StackPanel>

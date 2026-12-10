@@ -24,10 +24,23 @@ public sealed class AppSettings
     public int MaxTokens { get; set; } = 512;
     public double Temperature { get; set; } = 0.2;
 
+    /// <summary>每次请求产出的候选译文条数（1 = 关闭，只出最稳的一条）。</summary>
+    public int CandidateCount { get; set; } = 3;
+
     // ---- HTTP 兼容接口 ----
     public string ServerUrl { get; set; } = "http://127.0.0.1:8080/v1/chat/completions";
     public string ServerModel { get; set; } = "local-model";
     public string ApiKey { get; set; } = "";
+
+    // ---- 浏览器扩展接口（本机回环 HTTP） ----
+    /// <summary>是否在启动时监听本地接口。</summary>
+    public bool ApiEnabled { get; set; } = true;
+
+    /// <summary>监听端口，只绑 127.0.0.1 / [::1]。</summary>
+    public int ApiPort { get; set; } = 5180;
+
+    /// <summary>扩展请求必须带的令牌，首次启动自动生成。</summary>
+    public string ApiToken { get; set; } = "";
 
     // ---- 交互 ----
     public string Hotkey { get; set; } = "Alt+Q";

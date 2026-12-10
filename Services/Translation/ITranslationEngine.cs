@@ -5,8 +5,13 @@ public interface ITranslationEngine
     /// <summary>确保模型就绪（首次调用可能耗时）。</summary>
     Task EnsureReadyAsync(IProgress<string>? status, CancellationToken cancellationToken);
 
-    /// <summary>流式翻译，onDelta 逐个 token 回调。</summary>
-    Task<string> TranslateAsync(string userPrompt, Action<string>? onDelta, CancellationToken cancellationToken);
+    /// <summary>
+    /// 流式翻译，onDelta 逐个 token 回调。
+    /// <paramref name="maxTokens"/> 为空时按设置的「最大输出 token × 候选条数」算，
+    /// 批量翻译会传一个按段数估出来的预算，避免长批被截断。
+    /// </summary>
+    Task<string> TranslateAsync(string userPrompt, Action<string>? onDelta, CancellationToken cancellationToken,
+        int? maxTokens = null);
 
     /// <summary>卸载模型 / 释放资源。</summary>
     void Unload();

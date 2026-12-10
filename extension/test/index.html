@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LocalLingo 布局保真测试页</title>
+<style>
+  body { max-width: 760px; margin: 36px auto; padding: 0 16px; font: 16px/1.7 Georgia, serif; color: #1d1d1f; }
+
+  h1 { font-size: 28px; margin: 0 0 18px; }
+  h3 { font-size: 15px; margin: 0 0 6px; }
+
+  .flexrow { display: flex; gap: 8px; margin: 18px 0; }
+  .chip {
+    display: inline-block; padding: 5px 10px; border: 1px solid #c9c9cf; border-radius: 999px;
+    font-size: 13px; background: #f6f6f8; white-space: nowrap;
+  }
+
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 18px 0; }
+  .card { border: 1px solid #d8d8de; border-radius: 10px; padding: 12px 14px; background: #fbfbfd; }
+
+  .inline-cards { margin: 18px 0; }
+  .inline-card {
+    display: inline-block; width: 46%; vertical-align: top; margin-right: 6%;
+    border: 1px dashed #c3c3cb; border-radius: 8px; padding: 8px 10px; font-size: 14px;
+  }
+  .inline-card:last-child { margin-right: 0; }
+
+  table { border-collapse: collapse; margin: 18px 0; width: 100%; }
+  td, th { border: 1px solid #d0d0d6; padding: 7px 10px; text-align: left; font-size: 14px; }
+
+  /* 模仿 GitHub 仓库页底部那行：语言、星标、fork、Built by、头像 —— 一行 flex */
+  .statrow { display: flex; align-items: center; gap: 14px; margin: 18px 0; font-size: 13px; color: #444; }
+  .statrow .lang { display: inline-flex; align-items: center; gap: 5px; }
+  .statrow .lang::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: #7b3fb5; }
+  .avatars { display: inline-flex; }
+  .avatars i { width: 18px; height: 18px; border-radius: 50%; background: #cfcfd6; margin-left: -4px; border: 1px solid #fff; }
+
+  /* 模仿 GitHub 统计行：flex-wrap + 居中，且 "Built by" 是裸文本节点（匿名 flex item） */
+  .statrow2 {
+    display: flex; flex-wrap: wrap; justify-content: center; align-items: center;
+    gap: 12px; width: 320px; margin: 18px 0; font-size: 13px; color: #444;
+    border: 1px dashed #ddd; padding: 6px;
+  }
+  .statrow2 .avatars2 { display: inline-flex; }
+  .statrow2 .avatars2 i { width: 18px; height: 18px; border-radius: 50%; background: #cfcfd6; margin-left: -4px; border: 1px solid #fff; }
+
+  /* 完全照抄 GitHub trending 里那段："Built by" 在 inline-block 的 span 里，后面跟一串头像链接 */
+  .trendrow { display: flex; align-items: center; gap: 14px; margin: 18px 0; font-size: 13px; color: #444; }
+  .tmp-built { display: inline-block; margin-right: 12px; }
+  .tmp-built a { display: inline-block; }
+  .tmp-built img { width: 20px; height: 20px; border-radius: 50%; background: #cfcfd6; vertical-align: middle; }
+
+  /* 模仿 GitHub 侧栏的统计项：div > span > (svg + strong + span) */
+  .insights { margin: 18px 0; font-size: 13px; color: #444; }
+  .insightitem { margin: 6px 0; }
+
+  /* 模仿 GitHub 的图标 + 链接标题：div > a > (svg + span) */
+  .readmebar { margin: 18px 0; }
+  .readmebar a { color: #0b62d6; text-decoration: none; }
+  .readmebar .bookicon { margin-right: 6px; }
+
+  /* 模仿 trending 行：星号 + "25 stars today" 右浮动，宽度由内容决定 */
+  .trendline { overflow: hidden; margin: 18px 0; font-size: 13px; color: #444; }
+  .starsfloat { float: right; }
+  .starsfloat .star { color: #b8860b; }
+
+  /* flex 纵向容器：译文应该正常出现，不受 row 规则影响 */
+  .colbox { display: flex; flex-direction: column; gap: 6px; margin: 18px 0; }
+
+  ul { margin: 14px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  li ul { margin: 6px 0; }
+
+  blockquote { margin: 18px 0; padding: 6px 0 6px 14px; border-left: 3px solid #b9b9c2; color: #444; }
+
+  pre { background: #f4f4f6; padding: 10px 12px; border-radius: 8px; overflow: auto; }
+  code { font: 13px/1.5 Consolas, monospace; }
+
+  button { padding: 7px 14px; font-size: 14px; }
+
+  /* 模仿 GitHub 仓库页头部：图标 + 横排标题（仓库名 / 项目名） */
+  .repohead { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; }
+  .repoicon { width: 22px; height: 22px; border-radius: 5px; background: #8a8a94; flex: none; }
+  .reponame { display: flex; align-items: center; gap: 5px; margin: 0; font-size: 24px; line-height: 1.3; }
+  .reponame a { color: #0b62d6; text-decoration: none; }
+  .reponame .sep { color: #888; }
+  .repodesc { color: #555; margin: 0 0 18px; font-size: 15px; }
+</style>
+</head>
+<body>
+
+<div class="repohead">
+  <span class="repoicon"></span>
+  <h1 class="reponame">
+    <a href="#">files-community</a>
+    <span class="sep">/</span>
+    <strong><a href="#">Files</a></strong>
+  </h1>
+</div>
+<p class="repodesc">A modern file manager that helps users organize their files and folders.</p>
+
+<h1>Layout Preservation Test</h1>
+
+<p>Local translation used to mean waiting for a server on the other side of the world. Now the model sits next to you, on the same machine.</p>
+
+<p>Read more on <a href="#">the project page</a> before you continue with the setup.</p>
+
+<div class="flexrow">
+  <span class="chip">Runs offline</span>
+  <span class="chip">No account</span>
+  <span class="chip">Keeps layout</span>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <h3>Fast</h3>
+    <p>Answers in milliseconds on a modern GPU.</p>
+  </div>
+  <div class="card">
+    <h3>Private</h3>
+    <p>Text never leaves the machine.</p>
+  </div>
+</div>
+
+<div class="inline-cards">
+  <span class="inline-card">Inline card one keeps its own box.</span>
+  <span class="inline-card">Inline card two keeps its own box.</span>
+</div>
+
+<table>
+  <tr><th>Setting</th><th>Meaning</th></tr>
+  <tr><td>Context size</td><td>How much text the model can hold at once.</td></tr>
+</table>
+
+<ul>
+  <li>Parent item with a nested list
+    <ul>
+      <li>Nested child item</li>
+    </ul>
+  </li>
+  <li>Second parent item</li>
+</ul>
+
+<blockquote>Quoted paragraph that should keep the quote bar on the left.</blockquote>
+
+<div class="statrow">
+  <span class="lang">C#</span>
+  <span class="stat">27,636</span>
+  <span class="stat">1,018</span>
+  <span class="built">Built by</span>
+  <span class="avatars"><i></i><i></i><i></i><i></i></span>
+</div>
+
+<div class="statrow2">
+  <span>C#</span>
+  <span>16,587</span>
+  <span>1,685</span>
+  Built by
+  <span class="avatars2"><i></i><i></i><i></i><i></i></span>
+</div>
+
+<div class="trendrow">
+  <span>★ 16,587</span>
+  <span>1,685</span>
+  <span class="tmp-built" data-view-component="true">
+    Built by
+    <a class="d-inline-block" href="#"><img class="avatar" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><circle cx='10' cy='10' r='9' fill='%23cfcfd6'/></svg>" width="20" height="20" alt="@user0"></a>
+    <a class="d-inline-block" href="#"><img class="avatar" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><circle cx='10' cy='10' r='9' fill='%23cfcfd6'/></svg>" width="20" height="20" alt="@user1"></a>
+    <a class="d-inline-block" href="#"><img class="avatar" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><circle cx='10' cy='10' r='9' fill='%23cfcfd6'/></svg>" width="20" height="20" alt="@user2"></a>
+    <a class="d-inline-block" href="#"><img class="avatar" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><circle cx='10' cy='10' r='9' fill='%23cfcfd6'/></svg>" width="20" height="20" alt="@user3"></a>
+    <a class="d-inline-block" href="#"><img class="avatar" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><circle cx='10' cy='10' r='9' fill='%23cfcfd6'/></svg>" width="20" height="20" alt="@user4"></a>
+  </span>
+</div>
+
+<div class="trendline">
+  <a href="#">CoplayDev / unity-mcp</a>
+  <span class="starsfloat"><span class="star">★</span> 25 stars today</span>
+</div>
+
+<div class="insights">
+  <div class="insightitem"><span class="socialstat"><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" style="vertical-align:text-bottom"><path d="M8 1l2 4 4 .5-3 3 .8 4L8 10.5 4.2 12.5 5 8.5 2 5.5 6 5z"></path></svg><strong>33.9k</strong><span> stars</span></span></div>
+  <div class="insightitem"><span class="socialstat"><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" style="vertical-align:text-bottom"><circle cx="8" cy="8" r="6"></circle></svg><strong>86</strong><span> watching</span></span></div>
+</div>
+
+<div class="readmebar"><a class="readmelink" href="#readme"><svg class="bookicon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" style="vertical-align:text-bottom"><path d="M0 1h5c1 0 2 .6 3 1.5C9 1.6 10 1 11 1h5v11h-5l-1 .5-1-.5H5"></path></svg><span>Readme</span></a></div>
+
+<p class="mdpara2" dir="auto"><a class="commitlink" href="#commit">chore: unify copyright attribution to OfficeCLI</a></p>
+
+<p class="mdpara" dir="auto"><strong>Option B — CLI:</strong> Download the binary for your platform from <a class="mdlink" href="#releases">GitHub Releases</a>, then run:</p>
+
+<div class="colbox">
+  <p>This paragraph sits inside a flex column container and should translate normally.</p>
+</div>
+
+<pre><code>const x = 1; // should not be translated</code></pre>
+
+<button>Translate</button>
+
+<p>请把这一段中文留着，用来验证语言判定，它不应该被重复翻译成中文。</p>
+
+</body>
+</html>

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>LocalLingo 网页翻译</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <img src="../icons/icon48.png" alt="" width="22" height="22">
+      <div class="titles">
+        <div class="name">LocalLingo</div>
+        <div class="sub">网页翻译 · 本机离线</div>
+      </div>
+    </header>
+
+    <div id="status" class="status">
+      <span class="dot" id="dot"></span>
+      <span id="statusText">检查中…</span>
+      <button id="retry" class="link" title="重新检查">重试</button>
+    </div>
+
+    <button id="mainBtn" class="primary" disabled>翻译此页</button>
+
+    <div class="grid">
+      <label>
+        <span>端口</span>
+        <input id="port" type="number" min="1024" max="65535" step="1" inputmode="numeric">
+      </label>
+      <label>
+        <span>目标语言</span>
+        <select id="target"></select>
+      </label>
+    </div>
+
+    <label class="full">
+      <span>访问令牌（LocalLingo 设置 → 浏览器接口）</span>
+      <div class="row">
+        <input id="token" type="password" placeholder="粘贴令牌" spellcheck="false" autocomplete="off">
+        <button id="toggleToken" class="ghost" type="button">显示</button>
+      </div>
+    </label>
+
+    <div class="switches">
+      <label class="check"><input id="auto" type="checkbox"> 打开页面时自动翻译</label>
+      <label class="check"><input id="replace" type="checkbox"> 只看译文（隐藏原文）</label>
+      <label class="check"><input id="mark" type="checkbox"> 译文左侧加绿杠</label>
+      <label class="check"><input id="ball" type="checkbox"> 显示悬浮球（点它切换译文/原文）</label>
+      <label class="check"><input id="cache" type="checkbox"> 使用翻译缓存</label>
+    </div>
+
+    <div class="cacheline">
+      <span id="cacheInfo">缓存：—</span>
+      <button id="clearCache" class="link" type="button">清空</button>
+    </div>
+
+    <footer>
+      <span>Alt+T 翻译 / 还原 · 单击译文折叠原文</span>
+    </footer>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

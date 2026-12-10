@@ -32,16 +32,21 @@ public sealed class OpenAiCompatibleEngine : ITranslationEngine
     }
 
     public async Task<string> TranslateAsync(string userPrompt, Action<string>? onDelta,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, int? maxTokensOverride = null)
     {
         var s = _settings;
+
+        // 多候选和本地模式一样是一次生成多条，token 预算按条数放大；
+        // 批量翻译由调用方按段数估好直接传进来
+        var maxTokens = maxTokensOverride
+                        ?? Math.Min(8192, s.MaxTokens * TranslationService.NormalizeCandidateCount(s.CandidateCount));
 
         var payload = new
         {
             model = s.ServerModel,
             stream = true,
             temperature = s.Temperature,
-            max_tokens = s.MaxTokens,
+            max_tokens = maxTokens,
             messages = new object[]
             {
                 new { role = "system", content = PromptBuilder.SystemPrompt },
