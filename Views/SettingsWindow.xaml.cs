@@ -13,9 +13,22 @@ namespace LocalLingo.Views;
 
 public partial class SettingsWindow : Window
 {
+    private const string DomainHintDefault =
+        "提示词说明原文是什么材料、术语和语气怎么处理，模型会照着翻；可以用 {source} / {target} 指代源语言和目标语言。保存后可在翻译弹窗顶栏的领域按钮、浏览器扩展的「翻译领域」里随时切换。";
+
     private readonly AppSettings _settings;
     private EngineKind _engineKind;
     private int _candidateCount;
+
+    /// <summary>
+    /// 领域列表的工作副本：窗口里的增删改都先落在这里，点「保存」才写回设置。
+    /// 直接改传入的 settings.Domains 会连正在用的配置一起改掉。
+    /// </summary>
+    private readonly List<TranslationDomain> _domains;
+    private string _activeDomainId = TranslationDomain.GeneralId;
+
+    /// <summary>载入某个领域的字段时临时屏蔽 TextChanged，避免把界面赋值当成用户编辑。</summary>
+    private bool _domainLoading;
 
     public AppSettings? Result { get; private set; }
 
@@ -26,6 +39,12 @@ public partial class SettingsWindow : Window
         _settings = settings;
         _engineKind = settings.Engine;
         _candidateCount = TranslationService.NormalizeCandidateCount(settings.CandidateCount);
+
+        _domains = settings.Domains.Select(d => d.Clone()).ToList();
+        if (_domains.Count == 0) _domains = TranslationDomain.CreateDefaults();
+        _activeDomainId = _domains.Any(d => d.Id == settings.ActiveDomainId)
+            ? settings.ActiveDomainId
+            : _domains[0].Id;
 
         ModelPathBox.Text = settings.ModelPath;
 
@@ -70,6 +89,8 @@ public partial class SettingsWindow : Window
         UpdateEngineButtons();
         UpdateCandidateButtons();
         UpdateModelHint();
+        RebuildDomainChips();
+        LoadDomainFields();
 
         // 焦点落到第一个按钮时 ScrollViewer 会把它 BringIntoView 到顶部，导致标题被裁掉
         SettingsScroll.AddHandler(FrameworkElement.RequestBringIntoViewEvent,
@@ -199,6 +220,131 @@ public partial class SettingsWindow : Window
     {
         _engineKind = EngineKind.OpenAiCompatible;
         UpdateEngineButtons();
+    }
+
+    // ================= 翻译领域 =================
+
+    private TranslationDomain? EditingDomain =>
+        _domains.FirstOrDefault(d => d.Id == _activeDomainId);
+
+    /// <summary>重建领域按钮。选中的那个用 Tag="on" 点亮，和引擎 / 候选条一个做法。</summary>
+    private void RebuildDomainChips()
+    {
+        DomainChips.Children.Clear();
+
+        foreach (var domain in _domains)
+        {
+            var id = domain.Id;
+
+            var chip = new Button
+            {
+                Content = domain.Name,
+                Style = (Style)FindResource("SegmentButton"),
+                Padding = new Thickness(12, 5, 12, 5),
+                Margin = new Thickness(0, 0, 6, 6),
+                Tag = id == _activeDomainId ? "on" : "off",
+                ToolTip = string.IsNullOrWhiteSpace(domain.Prompt)
+                    ? "没有额外提示词（沿用基础提示）"
+                    : domain.Prompt
+            };
+
+            chip.Click += (_, _) => SelectDomain(id);
+            DomainChips.Children.Add(chip);
+        }
+    }
+
+    private void SelectDomain(string id)
+    {
+        _activeDomainId = id;
+        RebuildDomainChips();
+        LoadDomainFields();
+        DomainHint.Text = DomainHintDefault;
+    }
+
+    /// <summary>把当前领域的名称 / 提示词填进编辑框。</summary>
+    private void LoadDomainFields()
+    {
+        var domain = EditingDomain;
+        if (domain == null) return;
+
+        _domainLoading = true;
+        DomainNameBox.Text = domain.Name;
+        DomainPromptBox.Text = domain.Prompt;
+        _domainLoading = false;
+
+        UpdateDomainButtons();
+    }
+
+    private void UpdateDomainButtons()
+    {
+        // 至少留一个领域：删到空了就没得选了，提示词也没地方写
+        var canDelete = _domains.Count > 1;
+        DeleteDomainButton.IsEnabled = canDelete;
+        DeleteDomainButton.Opacity = canDelete ? 1 : 0.4;
+    }
+
+    private void DomainNameBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_domainLoading) return;
+
+        var domain = EditingDomain;
+        if (domain == null) return;
+
+        domain.Name = DomainNameBox.Text;
+        RebuildDomainChips();
+    }
+
+    private void DomainPromptBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_domainLoading) return;
+
+        var domain = EditingDomain;
+        if (domain == null) return;
+
+        domain.Prompt = DomainPromptBox.Text;
+    }
+
+    private void AddDomain_Click(object sender, RoutedEventArgs e)
+    {
+        var domain = new TranslationDomain
+        {
+            Id = SettingsService.NewDomainId(),
+            Name = $"新领域 {_domains.Count + 1}",
+            Prompt = ""
+        };
+
+        _domains.Add(domain);
+        _activeDomainId = domain.Id;
+
+        RebuildDomainChips();
+        LoadDomainFields();
+
+        DomainHint.Text = "新领域已添加，改个名字、写上提示词，保存后即可在翻译弹窗里切换。";
+
+        DomainNameBox.Focus();
+        DomainNameBox.SelectAll();
+    }
+
+    private void DeleteDomain_Click(object sender, RoutedEventArgs e)
+    {
+        if (_domains.Count <= 1)
+        {
+            DomainHint.Text = "至少要留一个领域。";
+            return;
+        }
+
+        var domain = EditingDomain;
+        if (domain == null) return;
+
+        _domains.Remove(domain);
+
+        // 删掉的正好是当前领域，就退到列表里的第一个
+        if (_domains.All(d => d.Id != _activeDomainId)) _activeDomainId = _domains[0].Id;
+
+        RebuildDomainChips();
+        LoadDomainFields();
+
+        DomainHint.Text = $"已删除「{domain.Name}」，保存后生效。";
     }
 
     private void Browse_Click(object sender, RoutedEventArgs e)
@@ -354,6 +500,10 @@ public partial class SettingsWindow : Window
         _settings.ApiEnabled = ApiEnabledCheck.IsChecked == true;
         _settings.ApiPort = ParseInt(ApiPortBox.Text, 5180, 1024, 65535);
         _settings.ApiToken = ApiTokenBox.Text.Trim();
+
+        // 领域以窗口里的工作副本为准（空名字由 SettingsService.Normalize 兜底）
+        _settings.Domains = _domains.Select(d => d.Clone()).ToList();
+        _settings.ActiveDomainId = _activeDomainId;
 
         try
         {

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -41,6 +42,9 @@ public partial class MainWindow : Window
     private int _candidateIndex;
     private bool _exiting;
     private bool _trayHintShown;
+    private bool _blurCheckQueued;
+    private bool _fromMenuDismiss;
+    private long _menuItemInvokedAt;
 
     public MainWindow()
     {
@@ -70,7 +74,8 @@ public partial class MainWindow : Window
 
         Loaded += OnLoaded;
         Closing += OnClosing;
-        Deactivated += OnDeactivated;
+        Deactivated += OnWindowDeactivated;
+        MenuPopup.Closed += OnMenuPopupClosed;
         Closed += (_, _) =>
         {
             _hotkey.Dispose();
@@ -79,6 +84,7 @@ public partial class MainWindow : Window
 
         UpdateLanguageLabels();
         UpdateEngineBar();
+        UpdateDomainBar();
         UpdatePinState();
         UpdatePlaceholder();
 
@@ -104,7 +110,7 @@ public partial class MainWindow : Window
 
         // 关闭按钮（Alt+F4）只是隐藏，真正退出走托盘菜单或设置里的「退出程序」
         e.Cancel = true;
-        Hide();
+        HideTranslatorWindows();
 
         // 第一次藏起来时提醒一次，否则用户会以为程序已经退了
         if (_trayHintShown) return;
@@ -116,14 +122,105 @@ public partial class MainWindow : Window
     /// <summary>真正退出前调用，允许窗口关闭。</summary>
     public void PrepareExit() => _exiting = true;
 
-    private void OnDeactivated(object? sender, EventArgs e)
+    // ================= 失焦隐藏 =================
+
+    /// <summary>
+    /// 主窗口 / 历史窗口失去激活后统一在这里判断：前台已经落到别的程序才收起。
+    /// 排到 Dispatcher 后台再判断，等焦点切换稳定（主窗口与历史窗口之间来回点不会误隐藏）。
+    /// </summary>
+    private void OnWindowDeactivated(object? sender, EventArgs e) => QueueBlurCheck();
+
+    private void QueueBlurCheck(bool fromMenuDismiss = false)
     {
-        if (!_settings.HideOnBlur || MenuPopup.IsOpen) return;
+        if (!_settings.HideOnBlur) return;
 
-        // 打开二级窗口时不隐藏
-        if (Application.Current.Windows.OfType<Window>().Any(w => w != this && w.IsVisible && w.Owner == this)) return;
+        if (fromMenuDismiss) _fromMenuDismiss = true;
+        if (_blurCheckQueued) return;
 
-        Dispatcher.BeginInvoke(new Action(Hide), DispatcherPriority.Background);
+        _blurCheckQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            _blurCheckQueued = false;
+            var menuDismissed = _fromMenuDismiss;
+            _fromMenuDismiss = false;
+            HideIfFocusLeftApp(menuDismissed);
+        }));
+    }
+
+    private void HideIfFocusLeftApp(bool fromMenuDismiss)
+    {
+        if (!_settings.HideOnBlur) return;
+
+        var mainVisible = IsVisible;
+        var historyVisible = _historyWindow?.IsVisible == true;
+        if (!mainVisible && !historyVisible) return;
+
+        // 自己的下拉菜单开着不算失焦；菜单收起后会补一次判断（见 OnMenuPopupClosed）
+        if (mainVisible && MenuPopup.IsOpen) return;
+
+        // 设置窗口这种模态子窗口开着时不收：用户可能切到别处复制 API Key
+        if (HasVisibleDialog()) return;
+
+        if (IsForegroundInProcess())
+        {
+            // 菜单开着时点击窗口外，这一下会被 Popup 捕获、前台不会切走，
+            // 只能看光标是否落在主窗口外来判断是不是点到了别处
+            if (!fromMenuDismiss || IsCursorOverMainWindow()) return;
+        }
+
+        HideTranslatorWindows();
+    }
+
+    /// <summary>
+    /// 菜单被外部点击关掉时，那一下点击被 Popup 吞掉了，主窗口收不到 Deactivated，
+    /// 这里补一次失焦判断；刚点中过菜单项就直接忽略，交给条目自己的动作。
+    /// </summary>
+    private void OnMenuPopupClosed(object? sender, EventArgs e)
+    {
+        if (Environment.TickCount64 - _menuItemInvokedAt < 300) return;
+
+        QueueBlurCheck(fromMenuDismiss: true);
+    }
+
+    /// <summary>收起主窗口和跟着它的历史窗口；输入、译文、候选都保留，下次呼出原样还在。</summary>
+    private void HideTranslatorWindows()
+    {
+        if (MenuPopup.IsOpen) MenuPopup.IsOpen = false;
+        if (IsVisible) Hide();
+        if (_historyWindow?.IsVisible == true) _historyWindow.Hide();
+    }
+
+    /// <summary>设置窗口等模态对话框（不含历史窗口）开着时，失焦不隐藏。</summary>
+    private bool HasVisibleDialog()
+    {
+        foreach (Window window in Application.Current.Windows)
+        {
+            if (window == this || window == _historyWindow) continue;
+            if (window.IsVisible && window.Owner == this) return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsForegroundInProcess()
+    {
+        var foreground = GetForegroundWindow();
+        if (foreground == IntPtr.Zero) return false;
+
+        GetWindowThreadProcessId(foreground, out var processId);
+        return processId == Environment.ProcessId;
+    }
+
+    private bool IsCursorOverMainWindow()
+    {
+        if (!IsVisible) return false;
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return false;
+        if (!GetCursorPos(out var cursor) || !GetWindowRect(hwnd, out var rect)) return false;
+
+        return cursor.X >= rect.Left && cursor.X < rect.Right &&
+               cursor.Y >= rect.Top && cursor.Y < rect.Bottom;
     }
 
     public void ShowAndFocus(bool selectAll = true)
@@ -135,12 +232,14 @@ public partial class MainWindow : Window
         }
 
         ApplyTopmost();
-        Activate();
 
         // 抢前台：临时置顶 + 激活
         Topmost = true;
         Topmost = _settings.AlwaysOnTop;
         Activate();
+
+        // 从别的程序按热键 / 点托盘时，Windows 可能拒绝普通的 Activate()，再强制切一次前台
+        if (!IsActive) ForceForeground();
 
         InputBox.Focus();
         Keyboard.Focus(InputBox);
@@ -155,14 +254,39 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>用 Win32 把窗口强行带到前台：先和当前前台线程共享输入状态，再 SetForegroundWindow。</summary>
+    private void ForceForeground()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        var foreground = GetForegroundWindow();
+        if (foreground == hwnd) return;
+
+        var foregroundThread = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, out _);
+        var currentThread = GetCurrentThreadId();
+
+        var attached = foregroundThread != 0 && foregroundThread != currentThread &&
+                       AttachThreadInput(currentThread, foregroundThread, true);
+        try
+        {
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            Activate();
+        }
+        finally
+        {
+            if (attached) AttachThreadInput(currentThread, foregroundThread, false);
+        }
+    }
+
     private void ToggleWindow()
     {
         if (_screenshotBusy) return;
 
         if (IsVisible && IsActive)
         {
-            Hide();
-            _historyWindow?.Hide();
+            HideTranslatorWindows();
             return;
         }
 
@@ -218,8 +342,7 @@ public partial class MainWindow : Window
 
         try
         {
-            Hide();
-            _historyWindow?.Hide();
+            HideTranslatorWindows();
 
             // 等窗口真正从屏幕上消失，否则会把自己截进去
             await Task.Delay(180);
@@ -393,13 +516,6 @@ public partial class MainWindow : Window
 
     private void InputBox_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape)
-        {
-            e.Handled = true;
-            Hide();
-            return;
-        }
-
         if (e.Key != Key.Enter) return;
 
         // Shift+Enter 换行，其余情况回车直接翻译
@@ -463,7 +579,12 @@ public partial class MainWindow : Window
                     if (generation == _generation) AppendDelta(piece);
                 },
                 progress,
-                token);
+                token,
+                onRestart: () =>
+                {
+                    // 多候选提示词泄漏、服务层改用单条提示词重译时，清掉已经流出的指令文字
+                    if (generation == _generation) RestartStreaming();
+                });
 
             if (generation != _generation) return;
 
@@ -472,7 +593,7 @@ public partial class MainWindow : Window
             ResultBox.Opacity = 1;
             _pendingClear = false;
             _lastResult = result.Text;
-            _lastResultHeader = $"译文 · {LanguageCatalog.Display(result.TargetLanguage)}";
+            _lastResultHeader = $"译文 · {LanguageCatalog.Display(result.TargetLanguage)}{DomainSuffix()}";
             ResultHeader.Text = _lastResultHeader;
             ShowCandidates(result.Candidates);
             ShowStats(result.Stats);
@@ -523,6 +644,26 @@ public partial class MainWindow : Window
     private void AppendDelta(string piece)
     {
         lock (_bufferLock) _buffer.Append(piece);
+    }
+
+    /// <summary>
+    /// 清空本轮已流出的文字，从头发送后续 token（多候选指令被模型当正文时，服务层会重译一次）。
+    /// 服务层在后台线程回调，这里切回 UI 线程同步清空。
+    /// </summary>
+    private void RestartStreaming()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.Invoke(RestartStreaming);
+            return;
+        }
+
+        lock (_bufferLock) _buffer.Clear();
+        _flushed = 0;
+        _pendingClear = false;
+        ResultBox.Text = string.Empty;
+        ResultBox.Opacity = 1;
+        ResultHeader.Text = "翻译中…";
     }
 
     private void FlushBuffer()
@@ -642,9 +783,16 @@ public partial class MainWindow : Window
         return flat.Length <= 80 ? flat : flat[..80] + "…";
     }
 
-    /// <summary>Ctrl+1…4：在多条候选之间切换。</summary>
+    /// <summary>Esc 收起窗口；Ctrl+1…4 在多条候选之间切换（焦点在哪个控件上都生效）。</summary>
     private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && !MenuPopup.IsOpen)
+        {
+            e.Handled = true;
+            HideTranslatorWindows();
+            return;
+        }
+
         if (_candidates.Count < 2) return;
         if ((Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt)) != ModifierKeys.Control) return;
 
@@ -698,6 +846,65 @@ public partial class MainWindow : Window
     {
         SourceLangText.Text = LanguageCatalog.Display(_settings.SourceLanguage);
         TargetLangText.Text = LanguageCatalog.Display(_settings.TargetLanguage);
+    }
+
+    // ================= 翻译领域 =================
+
+    /// <summary>译文标题里的领域后缀：没写提示词的领域等于原行为，不占标题。</summary>
+    private string DomainSuffix()
+    {
+        var domain = _settings.ActiveDomain;
+        return domain.HasPrompt ? $" · {domain.Name}" : "";
+    }
+
+    /// <summary>顶栏领域按钮：显示当前领域名，太长就截断（完整名字在 ToolTip 里）。</summary>
+    private void UpdateDomainBar()
+    {
+        var domain = _settings.ActiveDomain;
+        var name = string.IsNullOrWhiteSpace(domain.Name) ? "通用" : domain.Name;
+        var display = name.Length > 6 ? name[..6] + "…" : name;
+
+        DomainButton.Content = new TextBlock
+        {
+            Text = display,
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (Brush)FindResource(domain.HasPrompt ? "AccentBrush" : "TextMutedBrush")
+        };
+
+        var promptNote = domain.HasPrompt ? "有自定义提示词" : "没有额外提示词";
+        DomainButton.ToolTip =
+            $"翻译领域：{name} · {promptNote}{Environment.NewLine}点击切换领域，提示词在设置里改";
+    }
+
+    private void DomainButton_Click(object sender, RoutedEventArgs e)
+    {
+        var items = new List<MenuItem>();
+
+        foreach (var domain in _settings.Domains)
+        {
+            var id = domain.Id;
+            items.Add(new MenuItem(domain.Name, domain.Id == _settings.ActiveDomain.Id, () => SwitchDomain(id)));
+        }
+
+        if (items.Count == 0) items.Add(new MenuItem("（还没有领域）", false, () => { }));
+
+        items.Add(new MenuItem("管理翻译领域…", false, () => SettingsButton_Click(sender, new RoutedEventArgs())));
+        ShowMenu(DomainButton, items);
+    }
+
+    /// <summary>切换领域：只换系统提示词里的那段领域指令，模型不重载，直接重译当前内容。</summary>
+    private void SwitchDomain(string id)
+    {
+        var domain = _settings.FindDomain(id);
+        if (domain == null || domain.Id == _settings.ActiveDomain.Id) return;
+
+        _settings.ActiveDomainId = domain.Id;
+        SettingsService.Save(_settings);
+        UpdateDomainBar();
+
+        // 顶栏胶囊已经换成新领域；重译时状态行会被清掉，不再单独弹提示
+        _ = TranslateAsync(force: true);
     }
 
     private void SwapButton_Click(object sender, RoutedEventArgs e)
@@ -810,6 +1017,9 @@ public partial class MainWindow : Window
 
         // 非模态：历史窗口开着的时候，主窗口照样能输入、粘贴、翻译
         var window = new HistoryWindow { Owner = this, Topmost = Topmost };
+
+        // 历史窗口单独激活时（比如从托盘只打开历史），切到别的程序也要跟着收起
+        window.Deactivated += OnWindowDeactivated;
 
         window.ItemActivated += item =>
         {
@@ -940,6 +1150,8 @@ public partial class MainWindow : Window
 
             button.Click += (_, _) =>
             {
+                // 标记「点中菜单项」：Closed 里据此跳过失焦检查，直接执行条目动作
+                _menuItemInvokedAt = Environment.TickCount64;
                 MenuPopup.IsOpen = false;
                 item.Act();
             };
@@ -974,6 +1186,7 @@ public partial class MainWindow : Window
 
         UpdateLanguageLabels();
         UpdateEngineBar();
+        UpdateDomainBar();
         UpdatePinState();
         ApplyTopmost();
         ReloadHotkey();
@@ -1069,4 +1282,46 @@ public partial class MainWindow : Window
     // ---- UI 自检钩子（--uitest） ----
     public Task TranslateNowAsync() => TranslateAsync(force: true);
     public int CandidateCount => _candidates.Count;
+
+    // ================= Win32 =================
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
 }

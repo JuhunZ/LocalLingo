@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LocalLingo 网页翻译",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "用本机运行的 LocalLingo 离线模型翻译整个网页，双语对照，不出网。",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "activeTab", "scripting", "contextMenus"],

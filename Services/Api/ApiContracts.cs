@@ -8,6 +8,9 @@ public sealed class TranslateRequest
     public string? Text { get; set; }
     public string? Source { get; set; }
     public string? Target { get; set; }
+
+    /// <summary>领域 Id（设置里那一列），缺省 / 失效时用当前领域。</summary>
+    public string? Domain { get; set; }
 }
 
 /// <summary>批量翻译请求。segments 的顺序就是返回值的顺序，空串原样留在原位。</summary>
@@ -16,7 +19,11 @@ public sealed class BatchRequest
     public List<string>? Segments { get; set; }
     public string? Source { get; set; }
     public string? Target { get; set; }
+    public string? Domain { get; set; }
 }
+
+/// <summary>领域摘要：扩展下拉里显示的就是这两个字段。</summary>
+public sealed record DomainInfo(string Id, string Name);
 
 public sealed record StatsResponse(long FirstTokenMs, int Tokens, long TotalMs, double TokensPerSecond)
 {
@@ -33,7 +40,9 @@ public sealed record HealthResponse(
     bool ModelLoaded,
     int Port,
     string Source,
-    string Target);
+    string Target,
+    string Domain,
+    IReadOnlyList<DomainInfo> Domains);
 
 public sealed record TranslateResponse(
     string Text,

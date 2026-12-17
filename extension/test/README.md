@@ -37,6 +37,20 @@ CDP_PORT=9224 node close-browser.mjs
 
 宽度差超过 1.5px、flex/grid 被塞译文、pre/button 被动过，脚本会直接 `exit 1`。
 
+## 行内标签还原的回归测试（不依赖真实模型）
+
+```bash
+node extension/test/markup.mjs
+```
+
+自带一切：一个假翻译接口（占 5180，返回「每个词换成『译』、占位符原样保留、连代码内容也照翻」
+的伪译文，模拟真实模型最常见的两种毛病）、一个 fixture 页面、自己起无头 Chrome 装扩展。
+
+断言的是**结构**，不是文案：译文里 `<code>` 必须是原文、`<a href>` 一个不少且顺序对得上、
+`<strong>` 还在、占位符不能漏进 DOM、代码不能被顶到段首、横排标题里不能多出一份链接、
+模型吞掉占位符时退回纯文本、`<pre>` 不动、还原后 `innerHTML` 与原文逐字节一致。
+跑完出 `shot-markup.png`。
+
 ## 两个坑
 
 - **content script 在隔离世界**：页面主世界的 `window` 上看不到它的变量，只能看共享的 DOM

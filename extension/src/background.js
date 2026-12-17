@@ -7,6 +7,7 @@ const DEFAULTS = {
   token: '',
   source: 'auto',
   target: 'global',  // global = 跟随 LocalLingo 里的全局目标语言
+  domain: 'global',  // global = 跟随 LocalLingo 里当前的翻译领域
   autoTranslate: false,
   mode: 'bilingual', // bilingual | replace
   mark: false,       // 译文左侧绿杠（会改变缩进，默认关）
@@ -91,33 +92,42 @@ async function health() {
   }
 }
 
-// 「跟随全局」：目标语言取 LocalLingo 设置里的值，health 里带着它。
-// 缓存 60 秒，避免每批请求都探一次。
-let globalLanguages = { at: 0, source: 'auto', target: 'zh' };
+// 「跟随全局」：目标语言和翻译领域都取 LocalLingo 设置里的值，health 里带着它们。
+// 缓存 10 秒：本地 GET 很便宜，而领域是「切了就想立刻见效」的东西，
+// 缓存太久会出现「应用里换了领域、扩展还在用旧的」。
+const GLOBAL_TTL = 10000;
+let globalInfo = { at: 0, source: 'auto', target: 'zh', domain: '' };
 
-async function resolveLanguages(cfg) {
-  let target = cfg.target;
+async function fetchGlobal(cfg) {
+  const now = Date.now();
+  if (now - globalInfo.at <= GLOBAL_TTL) return globalInfo;
 
-  if (target === 'global') {
-    const now = Date.now();
-    if (now - globalLanguages.at > 60000) {
-      try {
-        const info = await api(cfg, '/v1/health');
-        globalLanguages = {
-          at: now,
-          source: (info && info.source) || 'auto',
-          target: (info && info.target) || 'zh'
-        };
-      } catch {
-        // 程序没起来的话，后面的翻译请求自然会报错，这里先给个兜底
-        globalLanguages = { at: now, source: 'auto', target: 'zh' };
-      }
-    }
-    target = globalLanguages.target || 'zh';
+  try {
+    const info = await api(cfg, '/v1/health');
+    globalInfo = {
+      at: now,
+      source: (info && info.source) || 'auto',
+      target: (info && info.target) || 'zh',
+      domain: (info && info.domain) || ''
+    };
+  } catch {
+    // 程序没起来的话，后面的翻译请求自然会报错，这里先给个兜底
+    globalInfo = { at: now, source: 'auto', target: 'zh', domain: '' };
   }
 
-  const source = cfg.source === 'global' ? (globalLanguages.source || 'auto') : cfg.source;
-  return { source, target };
+  return globalInfo;
+}
+
+// 语言和领域一起解析：扩展里选「跟随全局」的那一项取 LocalLingo 的设置，
+// 选具体值的直接用它自己。领域最终一定会带一个 id 过去，缓存键才对得上。
+async function resolveTargets(cfg) {
+  const global = await fetchGlobal(cfg);
+
+  const target = cfg.target === 'global' ? (global.target || 'zh') : cfg.target;
+  const source = cfg.source === 'global' ? (global.source || 'auto') : cfg.source;
+  const domain = cfg.domain === 'global' ? (global.domain || '') : cfg.domain;
+
+  return { source, target, domain };
 }
 
 // ============ 请求队列（整页翻译一次几十批，串起来发，不打满本机推理） ============
@@ -208,7 +218,8 @@ async function translateBatch(segments, cfg) {
   const useCache = cfg.cacheEnabled !== false;
 
   segments.forEach((text, index) => {
-    const key = hash(cfg.target + '|' + text);
+    // 缓存键带领域：同一段文字在不同领域下译出来不一样，不能串
+    const key = hash(cfg.domain + '|' + cfg.target + '|' + text);
     if (useCache && cache.has(key)) output[index] = cache.get(key);
     else misses.push({ index, key, text });
   });
@@ -224,7 +235,8 @@ async function translateBatch(segments, cfg) {
         api(cfg, '/v1/translate/batch', {
           segments: chunk.map((item) => item.text),
           source: cfg.source,
-          target: cfg.target
+          target: cfg.target,
+          domain: cfg.domain
         }, controller.signal)
       );
 
@@ -345,8 +357,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case 'config.get':
         return await getConfig();
 
-      case 'config.set':
-        return await setConfig(message.patch || {});
+      case 'config.set': {
+        const saved = await setConfig(message.patch || {});
+        // 端口 / 令牌 / 领域都可能刚改过，别让「跟随全局」的缓存顶着旧值
+        globalInfo = { at: 0, source: globalInfo.source, target: globalInfo.target, domain: globalInfo.domain };
+        return saved;
+      }
 
       case 'health':
         return await health();
@@ -354,25 +370,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       case 'translate.batch': {
         const cfg = await getConfig();
         if (!cfg.token) throw Object.assign(new Error('还没有填访问令牌'), { status: 401 });
-        const langs = await resolveLanguages(cfg);
-        return await translateBatch(message.segments || [], { ...cfg, ...langs });
+        const targets = await resolveTargets(cfg);
+        return await translateBatch(message.segments || [], { ...cfg, ...targets });
       }
 
       case 'translate.one': {
         const cfg = await getConfig();
         if (!cfg.token) throw Object.assign(new Error('还没有填访问令牌'), { status: 401 });
 
-        const langs = await resolveLanguages(cfg);
+        const targets = await resolveTargets(cfg);
         const text = message.text || '';
         const useCache = cfg.cacheEnabled !== false;
-        const key = hash(langs.target + '|' + text);
+        const key = hash(targets.domain + '|' + targets.target + '|' + text);
 
         if (useCache && cache.has(key)) {
-          return { text: cache.get(key), cached: true, target: langs.target };
+          return { text: cache.get(key), cached: true, target: targets.target };
         }
 
         const data = await enqueue(() =>
-          api(cfg, '/v1/translate', { text, source: langs.source, target: langs.target })
+          api(cfg, '/v1/translate', { text, source: targets.source, target: targets.target, domain: targets.domain })
         );
 
         if (useCache && data && typeof data.text === 'string' && data.text.length > 0) {

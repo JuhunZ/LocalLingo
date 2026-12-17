@@ -32,7 +32,7 @@ public sealed class OpenAiCompatibleEngine : ITranslationEngine
     }
 
     public async Task<string> TranslateAsync(string userPrompt, Action<string>? onDelta,
-        CancellationToken cancellationToken, int? maxTokensOverride = null)
+        CancellationToken cancellationToken, int? maxTokensOverride = null, string? systemPrompt = null)
     {
         var s = _settings;
 
@@ -40,6 +40,8 @@ public sealed class OpenAiCompatibleEngine : ITranslationEngine
         // 批量翻译由调用方按段数估好直接传进来
         var maxTokens = maxTokensOverride
                         ?? Math.Min(8192, s.MaxTokens * TranslationService.NormalizeCandidateCount(s.CandidateCount));
+
+        var system = string.IsNullOrWhiteSpace(systemPrompt) ? PromptBuilder.SystemPrompt : systemPrompt;
 
         var payload = new
         {
@@ -49,7 +51,7 @@ public sealed class OpenAiCompatibleEngine : ITranslationEngine
             max_tokens = maxTokens,
             messages = new object[]
             {
-                new { role = "system", content = PromptBuilder.SystemPrompt },
+                new { role = "system", content = system },
                 new { role = "user", content = userPrompt }
             }
         };

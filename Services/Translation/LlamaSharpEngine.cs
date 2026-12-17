@@ -101,8 +101,9 @@ public sealed class LlamaSharpEngine : ITranslationEngine
 
                     var executor = new StatelessExecutor(weights, cp)
                     {
-                        ApplyTemplate = hasTemplate,
-                        SystemMessage = PromptBuilder.SystemPrompt
+                        // 模板由我们自己套：SystemMessage 是 init-only，而领域提示词每次请求都可能变，
+                        // 锁在构造时就没法切领域了。这里手动套同一个模板，结果和 ApplyTemplate 完全一致。
+                        ApplyTemplate = false
                     };
 
                     return (weights, executor, hasTemplate);
@@ -144,12 +145,13 @@ public sealed class LlamaSharpEngine : ITranslationEngine
     }
 
     public async Task<string> TranslateAsync(string userPrompt, Action<string>? onDelta,
-        CancellationToken cancellationToken, int? maxTokensOverride = null)
+        CancellationToken cancellationToken, int? maxTokensOverride = null, string? systemPrompt = null)
     {
         var executor = _executor ?? throw new TranslationException("模型尚未加载完成。");
         var s = _settings;
 
-        var prompt = _templateAvailable ? userPrompt : PromptBuilder.RawPrompt(userPrompt);
+        var system = string.IsNullOrWhiteSpace(systemPrompt) ? PromptBuilder.SystemPrompt : systemPrompt;
+        var prompt = BuildPrompt(system, userPrompt);
 
         // 多候选是「一次生成、多段输出」，预算按条数放大，否则第 3 条经常被截断；
         // 批量翻译的预算由调用方按段数估好直接传进来
@@ -185,6 +187,33 @@ public sealed class LlamaSharpEngine : ITranslationEngine
         }
 
         return Clean(text);
+    }
+
+    /// <summary>
+    /// 把「系统提示 + 用户提示」套成模型自己的 chat 模板。
+    /// 和 StatelessExecutor.ApplyTemplate 内部做的事逐字一致（同一个 llama_chat_apply_template，
+    /// 同样加 assistant 前缀），区别只是系统提示可以在每次请求时换——切领域不用重载模型。
+    /// 模型没有可用模板（或套模板失败）时退回纯文本拼接。
+    /// </summary>
+    private string BuildPrompt(string system, string userPrompt)
+    {
+        if (!_templateAvailable || _weights == null) return PromptBuilder.RawPrompt(userPrompt, system);
+
+        try
+        {
+            var template = new LLamaTemplate(_weights.NativeHandle) { AddAssistant = true };
+            template.Add("system", system);
+            template.Add("user", userPrompt);
+
+            var text = PromptTemplateTransformer.ToModelPrompt(template);
+            if (!string.IsNullOrWhiteSpace(text)) return text;
+        }
+        catch
+        {
+            // 模板套不出来就当没有模板，别把整次翻译拖下水
+        }
+
+        return PromptBuilder.RawPrompt(userPrompt, system);
     }
 
     private static string Clean(string text)

@@ -188,6 +188,47 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- 翻译领域 -->
+                    <Border Style="{StaticResource Card}">
+                        <StackPanel>
+                            <TextBlock Text="翻译领域" Style="{StaticResource SectionTitle}" />
+
+                            <TextBlock Text="当前领域（点一下切换，下面的名称和提示词就是它的）"
+                                       Style="{StaticResource FieldLabel}" />
+                            <WrapPanel x:Name="DomainChips" />
+
+                            <Grid Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                                    <TextBlock Text="领域名称" Style="{StaticResource FieldLabel}" />
+                                    <TextBox x:Name="DomainNameBox" Style="{StaticResource FieldTextBox}" Height="34"
+                                             MaxLength="24" TextChanged="DomainNameBox_TextChanged" />
+                                </StackPanel>
+
+                                <Button x:Name="DeleteDomainButton" Grid.Column="1" Style="{StaticResource GhostButton}"
+                                        Content="删除" Padding="14,6" Height="34" VerticalAlignment="Bottom"
+                                        Margin="0,0,6,0" Click="DeleteDomain_Click" />
+                                <Button x:Name="AddDomainButton" Grid.Column="2" Style="{StaticResource GhostButton}"
+                                        Content="新增" Padding="14,6" Height="34" VerticalAlignment="Bottom"
+                                        Click="AddDomain_Click" />
+                            </Grid>
+
+                            <TextBlock Text="领域提示词（追加到系统提示之后，留空 = 不加额外指令）"
+                                       Style="{StaticResource FieldLabel}" Margin="0,12,0,0" />
+                            <TextBox x:Name="DomainPromptBox" Style="{StaticResource FieldTextBox}" Height="104"
+                                     AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                                     VerticalContentAlignment="Top" TextChanged="DomainPromptBox_TextChanged" />
+
+                            <TextBlock x:Name="DomainHint" Style="{StaticResource Hint}" Margin="0,7,0,0"
+                                       Text="提示词说明原文是什么材料、术语和语气怎么处理，模型会照着翻；可以用 {source} / {target} 指代源语言和目标语言。保存后可在翻译弹窗顶栏的领域按钮、浏览器扩展的「翻译领域」里随时切换。" />
+                        </StackPanel>
+                    </Border>
+
                     <!-- 浏览器接口 -->
                     <Border Style="{StaticResource Card}">
                         <StackPanel>

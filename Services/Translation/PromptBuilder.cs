@@ -1,6 +1,7 @@
 namespace LocalLingo.Services.Translation;
 
 using System.Text;
+using LocalLingo.Models;
 
 public static class PromptBuilder
 {
@@ -21,15 +22,75 @@ public static class PromptBuilder
     {
         if (candidates <= 1) return UserPrompt(targetPromptName, text);
 
+        // 采用混元 MT 官方「个性化偏好」模板的结构：先原文、后任务列表、最后一行才下翻译指令。
+        // 之前把多候选要求写成一大段英文指令放在原文前面，专用 MT 模型遇到短文本时
+        // 会把指令本身当正文翻译/改写（输出「Translate it into English in a way that...」）。
         return
-            $"Translate the following segment into {targetPromptName} in {candidates} different ways. " +
-            "Each version must keep the original meaning, tone and formatting, but use different wording. " +
-            $"Put them in a numbered list from 1. to {candidates}., one translation per number on its own line, " +
-            "without any explanation, notes or quotes.\n\n" + text;
+            $"[Source Text]\n{text}\n" +
+            "[Translation Tasks]\n" +
+            $"1. Provide {candidates} translations with different wording; each version must keep the original meaning, tone and formatting.\n" +
+            $"2. Output the translations as a numbered list from 1. to {candidates}., one translation per line.\n" +
+            "3. Output only the translations, without any explanation, notes or quotes.\n" +
+            $"4. Translate the [Source Text] into {targetPromptName}.";
+    }
+
+    /// <summary>提示词指令的特征词：输出里出现这些、而原文里没有，说明模型把指令当正文了。</summary>
+    private static readonly string[] PromptLeakMarkers =
+    {
+        "original meaning", "different wording", "different ways", "different translations",
+        "numbered list", "additional explanation", "translate the following", "following segment",
+        "one translation per", "explanation, notes", "no explanations",
+        "translate the [source text]", "[source text]", "[translation tasks]",
+        "原文的意思", "保留原意", "不同的措辞", "不同措辞", "编号列表", "额外解释",
+        "以下段落", "翻译以下", "每条一行", "只输出译文", "不要任何解释"
+    };
+
+    /// <summary>
+    /// 判断输出是不是把提示词指令本身改写/翻译出来了。专用翻译模型（如 Hy-MT2）
+    /// 遇到「多候选」这类长指令时偶发把指令当正文，只认指令里有、原文里没有的特征词，
+    /// 避免用户原文本来就包含这些词时误判。
+    /// </summary>
+    public static bool LooksLikePromptLeak(string output, string source)
+    {
+        if (string.IsNullOrWhiteSpace(output)) return false;
+
+        foreach (var marker in PromptLeakMarkers)
+        {
+            if (output.Contains(marker, StringComparison.OrdinalIgnoreCase) &&
+                !source.Contains(marker, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 实际使用的系统提示：基础提示 + 领域指令。
+    /// 领域指令里 <c>{source}</c> / <c>{target}</c> 换成语言英文名，方便用户写「把 {source} 译成 {target} 时…」。
+    /// 没有领域（或提示词为空）时就是原来的 <see cref="SystemPrompt"/>，行为完全不变。
+    /// </summary>
+    public static string SystemPromptFor(TranslationDomain? domain, string sourceName = "auto", string targetName = "")
+    {
+        if (domain is null || string.IsNullOrWhiteSpace(domain.Prompt)) return SystemPrompt;
+
+        var rules = domain.Prompt
+            .Replace("{source}", sourceName, StringComparison.OrdinalIgnoreCase)
+            .Replace("{target}", targetName, StringComparison.OrdinalIgnoreCase)
+            .Trim();
+
+        return rules.Length == 0 ? SystemPrompt : SystemPrompt + "\n\n" + rules;
     }
 
     /// <summary>模型没有内置 chat 模板时的兜底提示词。</summary>
     public static string RawPrompt(string userPrompt) => $"{SystemPrompt}\n\n{userPrompt}";
+
+    /// <summary>兜底提示词（带领域指令）：系统提示 + 用户提示一起塞进单条文本。</summary>
+    public static string RawPrompt(string userPrompt, string? systemPrompt) =>
+        string.IsNullOrWhiteSpace(systemPrompt) || systemPrompt == SystemPrompt
+            ? RawPrompt(userPrompt)
+            : $"{systemPrompt}\n\n{userPrompt}";
 
     /// <summary>
     /// 网页批量翻译：一次 prompt 里塞多段，按 [n] 编号让模型逐段对齐输出。

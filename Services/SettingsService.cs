@@ -79,6 +79,14 @@ public static class SettingsService
 
     private static void Normalize(AppSettings s)
     {
+        // 版本 2：失焦自动隐藏改成默认开启。老配置里存的是旧默认值 false，
+        // 这里统一迁成 true；用户之后手动关掉会带着版本号保存，不会被再次覆盖。
+        if (s.SettingsVersion < 2)
+        {
+            s.HideOnBlur = true;
+            s.SettingsVersion = 2;
+        }
+
         if (string.IsNullOrWhiteSpace(s.Hotkey)) s.Hotkey = "Alt+Q";
         if (string.IsNullOrWhiteSpace(s.ScreenshotHotkey)) s.ScreenshotHotkey = "Alt+W";
         if (string.IsNullOrWhiteSpace(s.SelectionHotkey)) s.SelectionHotkey = "Alt+1";
@@ -91,5 +99,48 @@ public static class SettingsService
         if (string.IsNullOrWhiteSpace(s.SourceLanguage)) s.SourceLanguage = "auto";
         if (string.IsNullOrWhiteSpace(s.TargetLanguage)) s.TargetLanguage = "zh";
         if (s.ApiPort is < 1024 or > 65535) s.ApiPort = 5180;
+
+        NormalizeDomains(s);
     }
+
+    /// <summary>
+    /// 领域列表兜底：老版本 settings.json 没有 domains 字段（反序列化留着构造时的默认值，
+    /// 这里再保险一次）；Id 必须非空且唯一；当前领域失效时退到第一个。
+    /// </summary>
+    private static void NormalizeDomains(AppSettings s)
+    {
+        s.Domains ??= TranslationDomain.CreateDefaults();
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var cleaned = new List<TranslationDomain>(s.Domains.Count);
+
+        foreach (var domain in s.Domains)
+        {
+            if (domain is null) continue;
+
+            var item = domain;
+
+            item.Id = string.IsNullOrWhiteSpace(item.Id) ? NewDomainId() : item.Id.Trim();
+            item.Name = string.IsNullOrWhiteSpace(item.Name) ? "未命名领域" : item.Name.Trim();
+            item.Prompt ??= "";
+
+            // Id 撞了就换一个，免得扩展 / 接口传 Id 时对不上唯一的那条
+            if (!seen.Add(item.Id))
+            {
+                item.Id = NewDomainId();
+                seen.Add(item.Id);
+            }
+
+            cleaned.Add(item);
+        }
+
+        if (cleaned.Count == 0) cleaned = TranslationDomain.CreateDefaults();
+
+        s.Domains = cleaned;
+
+        if (s.FindDomain(s.ActiveDomainId) == null) s.ActiveDomainId = cleaned[0].Id;
+    }
+
+    /// <summary>给新领域生成一个短 Id（只在设置里出现，不进提示词）。</summary>
+    public static string NewDomainId() => "dom-" + Guid.NewGuid().ToString("N")[..8];
 }

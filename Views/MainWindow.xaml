@@ -56,6 +56,26 @@
                             </ControlTemplate>
                         </Button.Template>
                     </Button>
+
+                    <!-- 翻译领域：点开切换，领域提示词在设置里编辑 -->
+                    <Button x:Name="DomainButton" Height="20" Margin="8,0,0,0" VerticalAlignment="Center"
+                            Cursor="Hand" Focusable="False" ToolTip="翻译领域" Click="DomainButton_Click">
+                        <Button.Template>
+                            <ControlTemplate TargetType="Button">
+                                <Border x:Name="Bd" CornerRadius="6" Padding="7,0"
+                                        Background="{StaticResource CardBrush}"
+                                        BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
+                                    <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
+                                </Border>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Bd" Property="Background" Value="{StaticResource HoverBrush}" />
+                                        <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Button.Template>
+                    </Button>
                 </StackPanel>
 
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

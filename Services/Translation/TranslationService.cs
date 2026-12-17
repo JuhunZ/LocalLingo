@@ -102,19 +102,49 @@ public sealed class TranslationService : IDisposable
     /// 本次请求要几条候选，null 表示沿用设置。网页翻译传 1——多候选只对人工挑选有用，
     /// 页面上只显示一条，多生成两条纯属白烧 token。
     /// </param>
+    /// <param name="domainId">
+    /// 本次请求的领域（扩展可指定），null 表示用设置里的当前领域。
+    /// 领域只影响系统提示词里追加的那段指令，不换模型、不重载。
+    /// </param>
     public async Task<TranslationResult> TranslateAsync(string text, string sourceCode, string targetCode,
         Action<string>? onDelta, IProgress<string>? status, CancellationToken cancellationToken,
-        int? candidateCount = null)
+        int? candidateCount = null, string? domainId = null, Action? onRestart = null)
     {
         var (source, target) = ResolveLanguages(text, sourceCode, targetCode);
 
         var count = NormalizeCandidateCount(candidateCount ?? Settings.CandidateCount);
         var userPrompt = PromptBuilder.UserPrompt(LanguageCatalog.PromptName(target), text, count);
+        var systemPrompt = SystemPromptFor(source, target, domainId);
 
         var (primary, candidates, stats) =
-            await RunAsync(userPrompt, count, null, onDelta, status, cancellationToken).ConfigureAwait(false);
+            await RunAsync(userPrompt, count, null, onDelta, status, cancellationToken, systemPrompt)
+                .ConfigureAwait(false);
+
+        if (count > 1 && candidates.Any(candidate => PromptBuilder.LooksLikePromptLeak(candidate, text)))
+        {
+            LogPromptLeak(text, candidates);
+
+            // 模型把多候选指令本身当成了待译文本：退回最稳的单条提示词重译一次。
+            // 宁可少给候选，也不能把提示词内容当译文交给用户。
+            onRestart?.Invoke();
+
+            var fallbackPrompt = PromptBuilder.UserPrompt(LanguageCatalog.PromptName(target), text);
+            var (plain, _, plainStats) =
+                await RunAsync(fallbackPrompt, 1, null, onDelta, status, cancellationToken, systemPrompt)
+                    .ConfigureAwait(false);
+
+            return new TranslationResult(plain, new[] { plain }, source, target, plainStats);
+        }
 
         return new TranslationResult(primary, candidates, source, target, stats);
+    }
+
+    /// <summary>本次请求该用哪段系统提示：当前（或指定）领域 + 语言对。</summary>
+    private string SystemPromptFor(string source, string target, string? domainId)
+    {
+        var domain = Settings.DomainFor(domainId);
+        return PromptBuilder.SystemPromptFor(domain, LanguageCatalog.PromptName(source),
+            LanguageCatalog.PromptName(target));
     }
 
     /// <summary>
@@ -122,7 +152,8 @@ public sealed class TranslationService : IDisposable
     /// 解析编号把译文对回原段落；编号对不上时自动退回逐段翻译，结果里标记 Degraded。
     /// </summary>
     public async Task<BatchTranslationResult> TranslateBatchAsync(IReadOnlyList<string> segments,
-        string sourceCode, string targetCode, IProgress<string>? status, CancellationToken cancellationToken)
+        string sourceCode, string targetCode, IProgress<string>? status, CancellationToken cancellationToken,
+        string? domainId = null)
     {
         if (segments.Count == 0)
         {
@@ -142,13 +173,14 @@ public sealed class TranslationService : IDisposable
 
         if (segments.Count == 1)
         {
-            var single = await TranslateAsync(segments[0], source, target, null, status, cancellationToken, 1)
+            var single = await TranslateAsync(segments[0], source, target, null, status, cancellationToken, 1, domainId)
                 .ConfigureAwait(false);
             return new BatchTranslationResult(new[] { single.Text }, single.SourceLanguage, single.TargetLanguage,
                 single.Stats, false);
         }
 
         var prompt = PromptBuilder.BatchPrompt(LanguageCatalog.PromptName(target), segments);
+        var systemPrompt = SystemPromptFor(source, target, domainId);
 
         // 输出长度基本跟着原文走（中文译文接近原文字数），按字符数估上限：
         // 少了会被截断成「只回了一半段落」，多了白占上下文
@@ -156,7 +188,7 @@ public sealed class TranslationService : IDisposable
         foreach (var segment in segments) totalChars += segment.Length;
         var maxTokens = Math.Clamp((int)(totalChars * 1.5) + 96, 512, 8192);
 
-        var (raw, _, stats) = await RunAsync(prompt, 1, maxTokens, null, status, cancellationToken)
+        var (raw, _, stats) = await RunAsync(prompt, 1, maxTokens, null, status, cancellationToken, systemPrompt)
             .ConfigureAwait(false);
 
         var parsed = BatchParser.Parse(raw, segments.Count);
@@ -172,7 +204,7 @@ public sealed class TranslationService : IDisposable
         var tokens = 0;
         for (var i = 0; i < segments.Count; i++)
         {
-            var one = await TranslateAsync(segments[i], source, target, null, status, cancellationToken, 1)
+            var one = await TranslateAsync(segments[i], source, target, null, status, cancellationToken, 1, domainId)
                 .ConfigureAwait(false);
             fallback[i] = one.Text;
             tokens += one.Stats.Tokens;
@@ -207,7 +239,8 @@ public sealed class TranslationService : IDisposable
     /// </summary>
     private async Task<(string Primary, IReadOnlyList<string> Candidates, TranslationStats Stats)> RunAsync(
         string userPrompt, int candidateCount, int? maxTokens,
-        Action<string>? onDelta, IProgress<string>? status, CancellationToken cancellationToken)
+        Action<string>? onDelta, IProgress<string>? status, CancellationToken cancellationToken,
+        string? systemPrompt = null)
     {
         // 本地模型只能串行推理；排队等待前一次结束或被取消
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -244,9 +277,9 @@ public sealed class TranslationService : IDisposable
             }
 
             var translated = Settings.Engine == EngineKind.Embedded
-                ? await _local.TranslateAsync(userPrompt, OnEngineDelta, cancellationToken, maxTokens)
+                ? await _local.TranslateAsync(userPrompt, OnEngineDelta, cancellationToken, maxTokens, systemPrompt)
                     .ConfigureAwait(false)
-                : await _remote.TranslateAsync(userPrompt, OnEngineDelta, cancellationToken, maxTokens)
+                : await _remote.TranslateAsync(userPrompt, OnEngineDelta, cancellationToken, maxTokens, systemPrompt)
                     .ConfigureAwait(false);
 
             stopwatch.Stop();
@@ -273,6 +306,25 @@ public sealed class TranslationService : IDisposable
         finally
         {
             _gate.Release();
+        }
+    }
+
+    /// <summary>多候选输出把提示词指令翻出来了，留一份现场，方便核对是模型偶发还是提示词需要再调。</summary>
+    private static void LogPromptLeak(string text, IReadOnlyList<string> candidates)
+    {
+        try
+        {
+            Directory.CreateDirectory(SettingsService.DataDirectory);
+
+            var output = string.Join(Environment.NewLine, candidates.Select((c, i) => $"  [{i + 1}] {c}"));
+            File.AppendAllText(
+                Path.Combine(SettingsService.DataDirectory, "prompt-leak.log"),
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 多候选输出疑似把提示词当正文，已改用单条提示词重译。原文：{text}{Environment.NewLine}" +
+                output + Environment.NewLine + "---" + Environment.NewLine);
+        }
+        catch
+        {
+            // 记不上不影响翻译
         }
     }
 

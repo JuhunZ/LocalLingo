@@ -21,6 +21,8 @@ const $ = (id) => document.getElementById(id);
 let config = null;
 let active = false;
 let tokenVisible = false;
+// 最近一次 health 拿到的领域列表与当前领域，用来渲染下拉
+let healthInfo = null;
 
 function sw(message) {
   return new Promise((resolve) => {
@@ -86,6 +88,10 @@ async function checkHealth() {
 
   if (response.ok) {
     const info = response.info || {};
+    healthInfo = info;
+    renderDomains();
+
+    // 状态行只放引擎 / 后端：领域在下面的下拉里已经有了，再塞进去会挤掉模型名
     const engine = info.engine === 'Embedded' ? '内置模型' : '接口';
     const backend = info.backend && info.backend !== 'unknown' ? ` · ${info.backend}` : '';
     setStatus('ok', `${info.model || '模型'} · ${engine}${backend} · :${response.port}`);
@@ -138,6 +144,46 @@ function fillLanguages() {
   }
 }
 
+// ===================== 翻译领域 =====================
+
+function domainName(id) {
+  const list = (healthInfo && healthInfo.domains) || [];
+  const found = list.find((item) => item.id === id);
+  return found ? found.name : '';
+}
+
+/**
+ * 领域下拉：第一项「跟随全局」，其余来自 LocalLingo 的 /v1/health。
+ * 程序没起来的时候只剩「跟随全局」，不会把上次的领域列表留在界面上骗人。
+ */
+function renderDomains() {
+  const select = $('domain');
+  if (!select) return;
+
+  const list = (healthInfo && healthInfo.domains) || [];
+  const activeId = (healthInfo && healthInfo.domain) || '';
+  const activeName = domainName(activeId);
+
+  select.innerHTML = '';
+
+  const follow = document.createElement('option');
+  follow.value = 'global';
+  follow.textContent = activeName ? `跟随全局（当前：${activeName}）` : '跟随全局';
+  select.appendChild(follow);
+
+  for (const item of list) {
+    const option = document.createElement('option');
+    option.value = item.id;
+    option.textContent = item.name;
+    select.appendChild(option);
+  }
+
+  // 存的领域可能已经在设置里删掉了，那就退回「跟随全局」
+  const wanted = config && config.domain ? config.domain : 'global';
+  const exists = [...select.options].some((option) => option.value === wanted);
+  select.value = exists ? wanted : 'global';
+}
+
 function renderFields() {
   $('port').value = config.port;
   $('token').value = config.token || '';
@@ -147,6 +193,7 @@ function renderFields() {
   $('mark').checked = !!config.mark;
   $('ball').checked = !!config.floatingBall;
   $('cache').checked = config.cacheEnabled !== false;
+  renderDomains();
 }
 
 let saveTimer = null;
@@ -189,6 +236,14 @@ $('token').addEventListener('input', () => {
 
 $('target').addEventListener('change', () => {
   patch({ target: $('target').value });
+  void sendToTab({ type: 'translate.restore' });
+  active = false;
+  updateMainButton();
+});
+
+// 换领域后，页面上已有的译文是旧领域翻的——直接还原，让用户重新翻一遍
+$('domain').addEventListener('change', () => {
+  patch({ domain: $('domain').value });
   void sendToTab({ type: 'translate.restore' });
   active = false;
   updateMainButton();
@@ -272,6 +327,7 @@ $('mainBtn').addEventListener('click', async () => {
     token: '',
     target: 'zh',
     source: 'auto',
+    domain: 'global',
     autoTranslate: false,
     mode: 'bilingual'
   };

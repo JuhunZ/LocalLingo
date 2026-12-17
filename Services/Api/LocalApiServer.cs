@@ -157,16 +157,22 @@ public sealed class LocalApiServer
 
         app.MapGet("/", () => Results.Text("LocalLingo local API · GET /v1/health", "text/plain; charset=utf-8"));
 
-        app.MapGet("/v1/health", (HttpContext ctx) => Results.Json(new HealthResponse(
-            "LocalLingo",
-            _version,
-            _settings().Engine.ToString(),
-            _settings().ModelDisplayName,
-            string.IsNullOrEmpty(NativeBackend.Label) ? "unknown" : NativeBackend.Label,
-            _translator.IsModelLoaded,
-            Port,
-            _settings().SourceLanguage,
-            _settings().TargetLanguage)));
+        app.MapGet("/v1/health", (HttpContext ctx) =>
+        {
+            var s = _settings();
+            return Results.Json(new HealthResponse(
+                "LocalLingo",
+                _version,
+                s.Engine.ToString(),
+                s.ModelDisplayName,
+                string.IsNullOrEmpty(NativeBackend.Label) ? "unknown" : NativeBackend.Label,
+                _translator.IsModelLoaded,
+                Port,
+                s.SourceLanguage,
+                s.TargetLanguage,
+                s.ActiveDomain.Id,
+                s.Domains.Select(d => new DomainInfo(d.Id, d.Name)).ToList()));
+        });
 
         app.MapPost("/v1/translate", (Func<HttpContext, Task<IResult>>)HandleTranslateAsync);
         app.MapPost("/v1/translate/batch", (Func<HttpContext, Task<IResult>>)HandleBatchAsync);
@@ -275,7 +281,8 @@ public sealed class LocalApiServer
             text,
             Normalize(request!.Source, settings.SourceLanguage),
             Normalize(request.Target, settings.TargetLanguage),
-            null, null, ctx.RequestAborted, candidateCount: 1).ConfigureAwait(false);
+            null, null, ctx.RequestAborted, candidateCount: 1,
+            domainId: settings.DomainFor(request.Domain).Id).ConfigureAwait(false);
 
         return Results.Json(new TranslateResponse(result.Text, result.SourceLanguage, result.TargetLanguage,
             StatsResponse.From(result.Stats)));
@@ -332,7 +339,8 @@ public sealed class LocalApiServer
             texts,
             Normalize(request!.Source, settings.SourceLanguage),
             Normalize(request.Target, settings.TargetLanguage),
-            null, ctx.RequestAborted).ConfigureAwait(false);
+            null, ctx.RequestAborted,
+            settings.DomainFor(request.Domain).Id).ConfigureAwait(false);
 
         var output = new string[segments.Count];
         Array.Fill(output, "");

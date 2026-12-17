@@ -51,11 +51,48 @@ public sealed class AppSettings
     public string SourceLanguage { get; set; } = "auto";
     public string TargetLanguage { get; set; } = "zh";
     public bool AlwaysOnTop { get; set; } = false;
-    public bool HideOnBlur { get; set; } = false;
+    public bool HideOnBlur { get; set; } = true;
     public bool AutoCopyResult { get; set; } = false;
     public bool AutoStart { get; set; } = false;
 
-    public AppSettings Clone() => (AppSettings)MemberwiseClone();
+    /// <summary>
+    /// 配置结构版本，用来把老配置一次性迁到新默认值。
+    /// 老版本 settings.json 里没有这个字段，反序列化后保持 0。
+    /// </summary>
+    public int SettingsVersion { get; set; } = 0;
+
+    // ---- 翻译领域 ----
+    /// <summary>可选领域列表，每个领域自带一段提示词。</summary>
+    public List<TranslationDomain> Domains { get; set; } = TranslationDomain.CreateDefaults();
+
+    /// <summary>当前使用的领域 Id（翻译弹窗、扩展「跟随全局」都取它）。</summary>
+    public string ActiveDomainId { get; set; } = TranslationDomain.GeneralId;
+
+    /// <summary>
+    /// 浅拷贝 + 领域列表深拷贝。设置窗口拿的是 Clone，
+    /// 用户在窗口里增删领域不该动到正在用的这份配置。
+    /// </summary>
+    public AppSettings Clone()
+    {
+        var clone = (AppSettings)MemberwiseClone();
+        clone.Domains = Domains.Select(d => d.Clone()).ToList();
+        return clone;
+    }
+
+    /// <summary>按 Id 找领域，找不到返回 null。</summary>
+    public TranslationDomain? FindDomain(string? id) =>
+        string.IsNullOrWhiteSpace(id) ? null : Domains.FirstOrDefault(d => d.Id == id);
+
+    /// <summary>当前领域；列表为空时兜底出一个「通用」。</summary>
+    public TranslationDomain ActiveDomain =>
+        FindDomain(ActiveDomainId) ?? Domains.FirstOrDefault() ?? new TranslationDomain
+        {
+            Id = TranslationDomain.GeneralId,
+            Name = "通用"
+        };
+
+    /// <summary>请求里指定的领域（扩展可传 Id），缺省 / 失效时用当前领域。</summary>
+    public TranslationDomain DomainFor(string? id) => FindDomain(id) ?? ActiveDomain;
 
     [JsonIgnore]
     public string ModelDisplayName =>

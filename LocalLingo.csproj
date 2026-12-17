@@ -8,7 +8,7 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>LocalLingo</AssemblyName>
     <RootNamespace>LocalLingo</RootNamespace>
-    <Version>1.4.0</Version>
+    <Version>1.5.0</Version>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
