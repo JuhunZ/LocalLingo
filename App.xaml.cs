@@ -270,11 +270,34 @@ public partial class App : Application
         static void Write(string path, string line) =>
             File.AppendAllText(path, line + Environment.NewLine);
 
+        static string Preview(string s, int max = 300) =>
+            (s.Length > max ? s[..max] + "…" : s).Replace("\n", "⏎");
+
         var samples = new[]
         {
             "The quick brown fox jumps over the lazy dog.",
             "Please review the attached invoice before Friday.",
-            "你好，很高兴认识你。"
+            "你好，很高兴认识你。",
+            // 多段落长文本：回归「模型把 N 条候选理解成 N 段」——曾经 3 个候选各装一段原文
+            @"TexSnippets integrates with the Command Palette to turn LaTeX math formulas into easily accessible PNG snippets and Unicode equivalents.
+
+Type a snippet and every keystroke is parsed and rendered to a Unicode approximation, so \frac{-b \pm \sqrt{b^2 - 4ac}}{2a} becomes (-b ± √(b² - 4ac))/(2a) as you go. Malformed input shows the syntax error instead of a preview.
+
+FEATURES
+
+- Live Unicode preview: a small purpose-built parser checks braces, math delimiters, \left / \right pairs and environments, then maps known control sequences to their Unicode equivalents. No LaTeX installation needed.
+
+- Three ways to copy: the Unicode preview, the raw LaTeX source, or a properly typeset PNG placed on the clipboard in two formats at once - PNG with transparency for browsers, Slack, Word and Notion, and a white-flattened bitmap for older image editors.
+
+- Search-box suggestions: type LaTeX straight into the Command Palette search box and ""LaTeX preview"" and ""LaTeX as PNG"" appear without opening the extension first.
+
+REQUIREMENTS
+
+Windows 10 version 2004 (build 19041) or later, x64 or ARM64, with PowerToys Command Palette.
+
+The Unicode preview works on its own. Copying as PNG additionally needs a LaTeX installation providing latex and dvipng - TeX Live and MiKTeX both work, and are found automatically on PATH or in their usual install locations.
+
+Open source under the MIT licence."
         };
 
         try
@@ -294,15 +317,15 @@ public partial class App : Application
                 watch.Stop();
 
                 Write(log, "");
-                Write(log, $"原文 : {sample}");
+                Write(log, $"原文 : {Preview(sample)}");
                 Write(log, $"耗时 : {watch.ElapsedMilliseconds} ms · {result.Stats.Detail}");
-                Write(log, $"候选 : {result.Candidates.Count}");
+                Write(log, $"候选 : {result.Candidates.Count} · 分段合并 : {(result.Segmented ? "是" : "否")}");
                 for (var i = 0; i < result.Candidates.Count; i++)
                 {
-                    Write(log, $"  [{i + 1}] {result.Candidates[i].Replace("\n", "⏎")}");
+                    Write(log, $"  [{i + 1}] {Preview(result.Candidates[i])}");
                 }
 
-                Write(log, $"流式 : {streamed.ToString().Replace("\n", "⏎")}");
+                Write(log, $"流式 : {Preview(streamed.ToString())}");
             }
 
             Write(log, "");

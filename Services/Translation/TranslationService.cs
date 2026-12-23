@@ -13,7 +13,8 @@ public sealed record TranslationResult(
     IReadOnlyList<string> Candidates,
     string SourceLanguage,
     string TargetLanguage,
-    TranslationStats Stats)
+    TranslationStats Stats,
+    bool Segmented = false)
 {
     public bool HasAlternatives => Candidates.Count > 1;
 }
@@ -116,8 +117,18 @@ public sealed class TranslationService : IDisposable
         var userPrompt = PromptBuilder.UserPrompt(LanguageCatalog.PromptName(target), text, count);
         var systemPrompt = SystemPromptFor(source, target, domainId);
 
-        var (primary, candidates, stats) =
-            await RunAsync(userPrompt, count, null, onDelta, status, cancellationToken, systemPrompt)
+        // 记录已经流给界面的内容：分段合并后要补发剩余部分，让补译期间界面先显示完整译文
+        var streamed = new System.Text.StringBuilder();
+        Action<string>? trackedDelta = onDelta == null
+            ? null
+            : piece =>
+            {
+                lock (streamed) streamed.Append(piece);
+                onDelta(piece);
+            };
+
+        var (_, candidates, stats, segmented) =
+            await RunAsync(userPrompt, count, null, trackedDelta, status, cancellationToken, systemPrompt, text.Length)
                 .ConfigureAwait(false);
 
         if (count > 1 && candidates.Any(candidate => PromptBuilder.LooksLikePromptLeak(candidate, text)))
@@ -129,14 +140,83 @@ public sealed class TranslationService : IDisposable
             onRestart?.Invoke();
 
             var fallbackPrompt = PromptBuilder.UserPrompt(LanguageCatalog.PromptName(target), text);
-            var (plain, _, plainStats) =
+            var (plain, _, plainStats, _) =
                 await RunAsync(fallbackPrompt, 1, null, onDelta, status, cancellationToken, systemPrompt)
                     .ConfigureAwait(false);
 
             return new TranslationResult(plain, new[] { plain }, source, target, plainStats);
         }
 
-        return new TranslationResult(primary, candidates, source, target, stats);
+        if (count > 1 && segmented && candidates.Count < count)
+        {
+            // 模型把长文本按段落分给了多个编号（见 CandidateParser.Segmented），只合并出一条完整译文。
+            // 候选数不能因此悄悄失效：其余候选改用单条提示词逐条补译，每条都是全文完整译文。
+            if (onDelta != null)
+            {
+                var merged = candidates[0];
+                string sent;
+                lock (streamed) sent = streamed.ToString();
+                if (merged.Length > sent.Length && merged.StartsWith(sent, StringComparison.Ordinal))
+                {
+                    onDelta(merged[sent.Length..]);
+                }
+            }
+
+            (candidates, stats) = await CompleteSegmentedCandidatesAsync(
+                    text, target, count, candidates, systemPrompt, status, cancellationToken, stats)
+                .ConfigureAwait(false);
+        }
+
+        return new TranslationResult(candidates[0], candidates, source, target, stats, segmented);
+    }
+
+    /// <summary>
+    /// 分段合并后把候选补足到设置条数：单条提示词逐条重译（每条都是全文完整译文），
+    /// 温度逐条抬高让再次采样的措辞有差异。不往提示词里加「换种说法」之类指令——
+    /// 专用 MT 模型容易把指令本身当正文翻出来（见 <see cref="PromptBuilder.LooksLikePromptLeak"/>）。
+    /// 补译失败不拖累已经拿到的第一条译文。
+    /// </summary>
+    private async Task<(IReadOnlyList<string> Candidates, TranslationStats Stats)> CompleteSegmentedCandidatesAsync(
+        string text, string target, int count, IReadOnlyList<string> first,
+        string systemPrompt, IProgress<string>? status, CancellationToken cancellationToken,
+        TranslationStats stats)
+    {
+        var list = first.ToList();
+        var plainPrompt = PromptBuilder.UserPrompt(LanguageCatalog.PromptName(target), text);
+        var tokens = stats.Tokens;
+        var totalMs = stats.TotalMs;
+
+        for (var i = list.Count; i < count; i++)
+        {
+            status?.Report($"补译候选 {i + 1}/{count}…");
+
+            try
+            {
+                var temperature = (float)Math.Clamp(Settings.Temperature + 0.25 * i, 0.0, 1.2);
+
+                var (alt, _, altStats, _) =
+                    await RunAsync(plainPrompt, 1, null, null, status, cancellationToken,
+                            systemPrompt, text.Length, temperature)
+                        .ConfigureAwait(false);
+
+                totalMs += altStats.TotalMs;
+                tokens += altStats.Tokens;
+
+                // 不去重：候选条数按设置来，偶尔采样相同也比悄悄少一条强
+                if (!string.IsNullOrWhiteSpace(alt)) list.Add(alt);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch
+            {
+                // 补译失败就保留已有候选，不把整次翻译拖失败
+                break;
+            }
+        }
+
+        return (list, stats with { Tokens = tokens, TotalMs = totalMs });
     }
 
     /// <summary>本次请求该用哪段系统提示：当前（或指定）领域 + 语言对。</summary>
@@ -188,7 +268,7 @@ public sealed class TranslationService : IDisposable
         foreach (var segment in segments) totalChars += segment.Length;
         var maxTokens = Math.Clamp((int)(totalChars * 1.5) + 96, 512, 8192);
 
-        var (raw, _, stats) = await RunAsync(prompt, 1, maxTokens, null, status, cancellationToken, systemPrompt)
+        var (raw, _, stats, _) = await RunAsync(prompt, 1, maxTokens, null, status, cancellationToken, systemPrompt)
             .ConfigureAwait(false);
 
         var parsed = BatchParser.Parse(raw, segments.Count);
@@ -237,10 +317,10 @@ public sealed class TranslationService : IDisposable
     /// 真正的推理段：排队 → 等模型就绪 → 流式生成 → 拆候选。
     /// 本地模型同一时刻只能跑一个上下文，所有入口共用这一个闸。
     /// </summary>
-    private async Task<(string Primary, IReadOnlyList<string> Candidates, TranslationStats Stats)> RunAsync(
+    private async Task<(string Primary, IReadOnlyList<string> Candidates, TranslationStats Stats, bool Segmented)> RunAsync(
         string userPrompt, int candidateCount, int? maxTokens,
         Action<string>? onDelta, IProgress<string>? status, CancellationToken cancellationToken,
-        string? systemPrompt = null)
+        string? systemPrompt = null, int sourceLength = 0, float? temperature = null)
     {
         // 本地模型只能串行推理；排队等待前一次结束或被取消
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -261,7 +341,7 @@ public sealed class TranslationService : IDisposable
             long firstTokenMs = 0;
 
             // 多候选时只把第一条的增量交给界面，其余候选等生成结束一起给出
-            var parser = candidateCount > 1 ? new CandidateParser(onDelta) : null;
+            var parser = candidateCount > 1 ? new CandidateParser(onDelta, candidateCount, sourceLength) : null;
 
             void OnEngineDelta(string piece)
             {
@@ -277,9 +357,9 @@ public sealed class TranslationService : IDisposable
             }
 
             var translated = Settings.Engine == EngineKind.Embedded
-                ? await _local.TranslateAsync(userPrompt, OnEngineDelta, cancellationToken, maxTokens, systemPrompt)
+                ? await _local.TranslateAsync(userPrompt, OnEngineDelta, cancellationToken, maxTokens, systemPrompt, temperature)
                     .ConfigureAwait(false)
-                : await _remote.TranslateAsync(userPrompt, OnEngineDelta, cancellationToken, maxTokens, systemPrompt)
+                : await _remote.TranslateAsync(userPrompt, OnEngineDelta, cancellationToken, maxTokens, systemPrompt, temperature)
                     .ConfigureAwait(false);
 
             stopwatch.Stop();
@@ -296,12 +376,17 @@ public sealed class TranslationService : IDisposable
             else
             {
                 var parsed = parser.Finish();
-                candidates = parsed.Count > 1 ? parsed : new[] { translated };
+                // 分段合并的结果是完整译文，不能用带编号的引擎原始输出覆盖
+                candidates = parser.Segmented
+                    ? parsed
+                    : parsed.Count > 1 ? parsed : new[] { translated };
+
+                if (parser.Segmented) LogCandidateSplit(candidateCount, parser.Segments);
             }
 
             var primary = candidates.Count > 0 ? candidates[0] : translated;
 
-            return (primary, candidates, stats);
+            return (primary, candidates, stats, parser?.Segmented ?? false);
         }
         finally
         {
@@ -321,6 +406,35 @@ public sealed class TranslationService : IDisposable
                 Path.Combine(SettingsService.DataDirectory, "prompt-leak.log"),
                 $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 多候选输出疑似把提示词当正文，已改用单条提示词重译。原文：{text}{Environment.NewLine}" +
                 output + Environment.NewLine + "---" + Environment.NewLine);
+        }
+        catch
+        {
+            // 记不上不影响翻译
+        }
+    }
+
+    /// <summary>
+    /// 模型把长原文按段落切给多个编号时留一份现场，方便换模型 / 调提示词后核对。
+    /// 结果已经合并成一条完整译文，界面不会出现候选切换；正常路径不写盘。
+    /// </summary>
+    private static void LogCandidateSplit(int expected, IReadOnlyList<string>? segments)
+    {
+        if (segments is null || segments.Count == 0) return;
+
+        try
+        {
+            Directory.CreateDirectory(SettingsService.DataDirectory);
+
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 期望 {expected} 条候选，模型按段落切成了 {segments.Count} 块，已合并为一条完整译文。");
+            for (var i = 0; i < segments.Count; i++)
+            {
+                var preview = segments[i].Length > 600 ? segments[i][..600] + "…" : segments[i];
+                sb.AppendLine($"  [{i + 1}] {preview.Replace("\n", "⏎")}");
+            }
+
+            sb.AppendLine("---");
+            File.AppendAllText(Path.Combine(SettingsService.DataDirectory, "candidate-split.log"), sb.ToString());
         }
         catch
         {

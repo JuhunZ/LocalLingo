@@ -25,13 +25,21 @@ public static class PromptBuilder
         // 采用混元 MT 官方「个性化偏好」模板的结构：先原文、后任务列表、最后一行才下翻译指令。
         // 之前把多候选要求写成一大段英文指令放在原文前面，专用 MT 模型遇到短文本时
         // 会把指令本身当正文翻译/改写（输出「Translate it into English in a way that...」）。
+        //
+        // 两个针对长文本的要点：
+        // 1. 任务列表用「- 」而不是「1. 2. 3.」：编号和期望的译文编号列表同形，模型容易把
+        //    任务列表的编号当成输出骨架，进而把长原文按段落切成 N 块分别编号输出。
+        // 2. 不再要求「one translation per line」：多段落原文根本不可能压进一行。明确每个
+        //    编号项都是整篇原文从头到尾的完整译文、保留原有段落和换行，避免模型把「N 条」
+        //    理解成「N 段」。
         return
             $"[Source Text]\n{text}\n" +
             "[Translation Tasks]\n" +
-            $"1. Provide {candidates} translations with different wording; each version must keep the original meaning, tone and formatting.\n" +
-            $"2. Output the translations as a numbered list from 1. to {candidates}., one translation per line.\n" +
-            "3. Output only the translations, without any explanation, notes or quotes.\n" +
-            $"4. Translate the [Source Text] into {targetPromptName}.";
+            $"- Give {candidates} translations of the entire [Source Text] with different wording.\n" +
+            "- Each numbered item must translate the whole [Source Text] from its first sentence to its last sentence, including every paragraph, keeping its original meaning, tone, line breaks and formatting. Never split the [Source Text] between numbered items.\n" +
+            $"- Put the translations in a numbered list from 1. to {candidates}., one complete translation per number.\n" +
+            "- Output only the translations, without any explanation, notes or quotes.\n" +
+            $"- Translate the [Source Text] into {targetPromptName}.";
     }
 
     /// <summary>提示词指令的特征词：输出里出现这些、而原文里没有，说明模型把指令当正文了。</summary>
@@ -39,10 +47,11 @@ public static class PromptBuilder
     {
         "original meaning", "different wording", "different ways", "different translations",
         "numbered list", "additional explanation", "translate the following", "following segment",
-        "one translation per", "explanation, notes", "no explanations",
-        "translate the [source text]", "[source text]", "[translation tasks]",
+        "translation per number", "explanation, notes", "no explanations",
+        "translate the [source text]", "the entire [source text]", "the whole [source text]",
+        "[source text]", "[translation tasks]", "line breaks and formatting",
         "原文的意思", "保留原意", "不同的措辞", "不同措辞", "编号列表", "额外解释",
-        "以下段落", "翻译以下", "每条一行", "只输出译文", "不要任何解释"
+        "以下段落", "翻译以下", "每条一行", "完整译文", "只输出译文", "不要任何解释"
     };
 
     /// <summary>

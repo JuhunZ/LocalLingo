@@ -145,7 +145,8 @@ public sealed class LlamaSharpEngine : ITranslationEngine
     }
 
     public async Task<string> TranslateAsync(string userPrompt, Action<string>? onDelta,
-        CancellationToken cancellationToken, int? maxTokensOverride = null, string? systemPrompt = null)
+        CancellationToken cancellationToken, int? maxTokensOverride = null, string? systemPrompt = null,
+        float? temperatureOverride = null)
     {
         var executor = _executor ?? throw new TranslationException("模型尚未加载完成。");
         var s = _settings;
@@ -164,7 +165,7 @@ public sealed class LlamaSharpEngine : ITranslationEngine
             AntiPrompts = new List<string> { "<|im_end|>", "<|eot_id|>", "<|endoftext|>", "</s>", "<|end|>", "<|eot|>" },
             SamplingPipeline = new DefaultSamplingPipeline
             {
-                Temperature = (float)s.Temperature,
+                Temperature = temperatureOverride ?? (float)s.Temperature,
                 TopP = 0.9f,
                 TopK = 40,
                 RepeatPenalty = 1.05f

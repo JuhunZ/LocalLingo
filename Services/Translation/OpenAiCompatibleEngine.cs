@@ -32,7 +32,8 @@ public sealed class OpenAiCompatibleEngine : ITranslationEngine
     }
 
     public async Task<string> TranslateAsync(string userPrompt, Action<string>? onDelta,
-        CancellationToken cancellationToken, int? maxTokensOverride = null, string? systemPrompt = null)
+        CancellationToken cancellationToken, int? maxTokensOverride = null, string? systemPrompt = null,
+        float? temperatureOverride = null)
     {
         var s = _settings;
 
@@ -47,7 +48,7 @@ public sealed class OpenAiCompatibleEngine : ITranslationEngine
         {
             model = s.ServerModel,
             stream = true,
-            temperature = s.Temperature,
+            temperature = temperatureOverride ?? s.Temperature,
             max_tokens = maxTokens,
             messages = new object[]
             {
