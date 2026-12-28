@@ -44,17 +44,21 @@ public sealed record HealthResponse(
     string Domain,
     IReadOnlyList<DomainInfo> Domains);
 
+/// <summary>单段翻译响应。GlossaryHits 是命中术语库的条数（整句命中记 1；0 表示没用到术语库）。</summary>
 public sealed record TranslateResponse(
     string Text,
     string Source,
     string Target,
-    StatsResponse Stats);
+    StatsResponse Stats,
+    int GlossaryHits);
 
+/// <summary>批量翻译响应。GlossaryHits 是本批命中术语库的段落 / 术语条数。</summary>
 public sealed record BatchResponse(
     IReadOnlyList<string> Translations,
     string Source,
     string Target,
     StatsResponse Stats,
-    bool Degraded);
+    bool Degraded,
+    int GlossaryHits);
 
 public sealed record ErrorResponse(string Error, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Hint = null);

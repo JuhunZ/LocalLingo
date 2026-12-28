@@ -86,6 +86,8 @@ public partial class SettingsWindow : Window
         ApiEnabledCheck.Unchecked += (_, _) => UpdateApiHint();
         UpdateApiHint();
 
+        GlossaryEnabledCheck.IsChecked = settings.GlossaryEnabled;
+
         UpdateEngineButtons();
         UpdateCandidateButtons();
         UpdateModelHint();
@@ -273,6 +275,7 @@ public partial class SettingsWindow : Window
         _domainLoading = false;
 
         UpdateDomainButtons();
+        UpdateGlossarySummary();
     }
 
     private void UpdateDomainButtons()
@@ -347,9 +350,40 @@ public partial class SettingsWindow : Window
         DomainHint.Text = $"已删除「{domain.Name}」，保存后生效。";
     }
 
-    private void Browse_Click(object sender, RoutedEventArgs e)
+    // ================= 术语库 =================
+
+    private void GlossaryEnabledCheck_Changed(object sender, RoutedEventArgs e) => UpdateGlossarySummary();
+
+    private void UpdateGlossarySummary()
     {
-        var dialog = new OpenFileDialog
+        if (GlossarySummary == null) return;
+
+        var all = App.Glossaries.Snapshot();
+        var domain = _domains.FirstOrDefault(d => d.Id == _activeDomainId);
+        var mine = all.Where(g => g.DomainId == _activeDomainId).ToList();
+        var enabledCount = mine.Count(g => g.Enabled);
+        var activeTerms = mine.Where(g => g.Enabled).Sum(g => g.Terms.Count(t => t.IsUsable));
+
+        var text = $"当前领域「{domain?.Name ?? "通用"}」：{mine.Count} 个术语库（启用 {enabledCount} 个），{activeTerms} 条术语。";
+
+        if (GlossaryEnabledCheck.IsChecked != true)
+            text += "术语库总开关已关闭，翻译时不会使用任何术语库。";
+        else if (activeTerms == 0)
+            text += "这个领域还没有已启用的术语，点「管理术语库…」新建或导入。";
+
+        text += $"全部领域共 {all.Count} 个术语库。";
+        GlossarySummary.Text = text;
+    }
+
+    private void ManageGlossary_Click(object sender, RoutedEventArgs e)
+    {
+        var window = new GlossaryWindow(_domains, _activeDomainId) { Owner = this };
+        window.ShowDialog();
+        UpdateGlossarySummary();
+    }
+
+    private void Browse_Click(object sender, RoutedEventArgs e)
+    {        var dialog = new OpenFileDialog
         {
             Title = "选择 GGUF 模型",
             Filter = "GGUF 模型 (*.gguf)|*.gguf|所有文件 (*.*)|*.*",
@@ -500,6 +534,7 @@ public partial class SettingsWindow : Window
         _settings.ApiEnabled = ApiEnabledCheck.IsChecked == true;
         _settings.ApiPort = ParseInt(ApiPortBox.Text, 5180, 1024, 65535);
         _settings.ApiToken = ApiTokenBox.Text.Trim();
+        _settings.GlossaryEnabled = GlossaryEnabledCheck.IsChecked == true;
 
         // 领域以窗口里的工作副本为准（空名字由 SettingsService.Normalize 兜底）
         _settings.Domains = _domains.Select(d => d.Clone()).ToList();

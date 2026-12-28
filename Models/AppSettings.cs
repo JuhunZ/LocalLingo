@@ -68,6 +68,10 @@ public sealed class AppSettings
     /// <summary>当前使用的领域 Id（翻译弹窗、扩展「跟随全局」都取它）。</summary>
     public string ActiveDomainId { get; set; } = TranslationDomain.GeneralId;
 
+    // ---- 术语库 ----
+    /// <summary>翻译时是否启用术语库（总开关；各个术语库还有自己的启用状态）。</summary>
+    public bool GlossaryEnabled { get; set; } = true;
+
     /// <summary>
     /// 浅拷贝 + 领域列表深拷贝。设置窗口拿的是 Clone，
     /// 用户在窗口里增删领域不该动到正在用的这份配置。

@@ -4,7 +4,7 @@
 
 界面是深色无边框浮窗：顶部一排图标（置顶 / 引擎 / 历史 / 设置），中间输入区，单行语言条，下方译文卡片。关闭窗口只是收进托盘，程序继续在后台等热键。
 
-**当前版本 1.5.0** · Windows 10 / 11 x64 · .NET 10 · 纯离线
+**当前版本 1.6.0** · Windows 10 / 11 x64 · .NET 10 · 纯离线
 
 ## 功能
 
@@ -12,6 +12,7 @@
 
 - **流式输出**：边生成边显示，不等整段结束
 - **翻译领域**：设置里可以增删领域，每个领域一段自定义提示词（技术文档 / 学术论文 / 合同 / 小说 / 口语…内置 8 套模板，可改可删，另有不带指令的「通用」）。顶栏的领域按钮一点就切，扩展里也能选；切换只换系统提示里的那段指令，模型不重载、速度不受影响
+- **术语库**：按领域归属的术语对照表，可浏览、手动增删改，或上传 CSV / TSV / TXT / JSON 术语表（也认 Excel 另存的 GBK CSV），可导出 CSV。翻译时优先使用术语库的预设译法：整句就是术语条目直接返回预设译文、不启动模型；句中出现术语则把「原文 ⇒ 译文」写进系统提示要求模型照用。顶栏「术语」胶囊显示当前领域启用的术语条数，一点可逐个启停或打开管理窗口
 - **多译文候选**：一次生成里让模型给出 2–4 条措辞不同的译文（设置里可选，默认 3 条），译文卡片下方出现 `1 / 2 / 3` 切换，`Ctrl+数字` 也能切；模型只给出一条时不会出现切换行
 - **性能指标**：译文标题行显示首字延迟与生成速度（如「首字 47 ms · 78 tok/s」），悬停可看 token 数与总耗时
 - **语言对**：15 种语言 + 自动识别，一键交换；识别结果与目标语言相同时自动反向翻译
@@ -59,7 +60,7 @@ dotnet build -c Release
 # 发布（自包含，同时生成分发包 zip）
 dotnet publish LocalLingo.csproj -c Release -p:Platform=x64 -p:MakePublishZip=true
 # 发布目录：bin/x64/Release/net10.0-windows/win-x64/publish/
-# 分发包：  bin/x64/Release/net10.0-windows/win-x64/LocalLingo-1.5.0-win-x64.zip
+# 分发包：  bin/x64/Release/net10.0-windows/win-x64/LocalLingo-1.6.0-win-x64.zip
 ```
 
 发布目录本身就是能直接跑的分发包，整目录拷走即可。`MakePublishZip` 默认 false（压缩约 46 秒），要 zip 就显式传 `-p:MakePublishZip=true`。
@@ -110,6 +111,18 @@ dotnet publish LocalLingo.csproj -c Release -p:Platform=x64 -p:MakePublishZip=tr
 
 切换有两个入口，效果一样：翻译弹窗顶栏「译」右边那颗领域按钮（点开是领域列表，顺带有「管理翻译领域…」）；浏览器扩展弹窗的「翻译领域」下拉（默认「跟随全局」，也可以给某个页面单独指定）。切换后当前内容会立刻用新领域重译，译文标题会标出领域名。领域只改系统提示词，不重载模型，也不影响首字延迟。
 
+**术语库**：每个术语库归属一个领域，里面是一张「原文 → 译文（备注可选）」对照表。翻译时只用**当前领域**下**已启用**的库——切领域时生效的术语库跟着换，互不串味。术语库不写进 `settings.json`，单独存在 `%AppData%\LocalLingo\glossaries.json`，管理窗口里的每次改动即时落盘。
+
+- **打开方式**：顶栏的「术语」胶囊（显示当前领域已启用的术语条数，点开列出当前领域的库，点一下即启停并重译，最下面「管理术语库…」）；设置 → 术语库 →「管理术语库…」；托盘右键菜单「术语库」。管理窗口是非模态的，开着也能继续翻译
+- **界面**：左边是术语库列表（领域 · 条数 · 是否停用），左上「＋ 新建术语库」、左下删除；右边改名称、归属领域（点选领域胶囊）、启用状态，表格里直接双击单元格改「原文术语 / 译文术语 / 备注」，支持搜索、增删行、导入、导出 CSV
+- **上传（导入）**：认这几种格式，按扩展名和内容自动判断——CSV / TSV / TXT 每行一条，支持「原文,译文,备注」、制表符分列、`原文 = 译文`、`原文 → 译文`、`原文 -> 译文`、两列以上空白分隔；带表头（原文/术语/source/term … 译文/target/translation …）自动跳过，`#` 开头是注释；JSON 支持 `[{"source":"…","target":"…","note":"…"}]`、`[["原文","译文"]]`、`{"原文":"译文"}`。编码看 BOM，无 BOM 先试 UTF-8 再按 GBK 读（Excel 另存的中文 CSV 直接能导）。同一库内「原文」重复时更新已有条目的译文 / 备注，不算新增
+- **翻译时怎么优先**：
+  1. **整句命中**：整段原文（忽略大小写和多余空白）恰好等于某条术语的原文或译文时，直接返回预设译法，不排队、不启动模型；译文标题带「· 术语库」，右上角显示「术语库预设」。中英互译两个方向共用同一份库
+  2. **句中命中**：原文包含术语（英文 / 数字开头结尾的术语按词边界匹配，`API` 不会命中 `rapid`），命中的术语按「原文里出现的那一侧 → 另一侧」注入系统提示的术语段落（`Terminology (mandatory…)`，单次最多 32 条、长词优先），模型被要求严格照用；译文标题带「· 术语×N」，悬停可看具体命中，状态栏会提示
+  3. 批量（网页）翻译同样先挑出整句命中的段落直接回预设，其余合并翻译时的提示词也带术语段落；扩展和本地 HTTP 接口不需要改，`/v1/translate` 和 `/v1/translate/batch` 响应里多一个 `glossaryHits` 字段（命中条数，0 表示没用到术语库）
+- **开关**：设置 → 术语库卡片的「翻译时启用术语库」是总开关；每个术语库还有自己的启用状态。两者都打开才会生效。领域被删掉的术语库在管理窗口会标「原领域已删除」，重新点一个领域即可
+- **出厂示例**：技术文档、学术论文、商务法律、游戏本地化各带一个可删可改的示例术语库（只在 `glossaries.json` 还不存在时种一次），其余领域初始为空
+
 **截图翻译**：按 `Alt+W` → 屏幕变暗 → 拖框选中要翻译的文字 → 松开鼠标。识别结果自动填进输入框并开始翻译。右键或 `Esc` 取消；选区小于 8×8 像素视为取消。
 
 **划词翻译**：在浏览器 / Word / PDF 阅读器 / IDE 里选中文字，按 `Alt+1`，内容会自动填进主窗口翻译。
@@ -121,7 +134,7 @@ dotnet publish LocalLingo.csproj -c Release -p:Platform=x64 -p:MakePublishZip=tr
 - 取词通常 0.2–0.5 秒（其中前 300 ms 在等你松开 `Alt`）
 - 全局热键会在目标程序之前拿到按键，若某个软件正好用 `Alt+1`，把划词热键换掉
 
-**设置项**：引擎（内置 GGUF / 接口）、模型路径、GPU 层数、上下文长度、线程数、最大输出 token、温度、译文候选条数、翻译领域（列表 / 名称 / 提示词）、接口地址 / 模型名 / API Key、三组快捷键、四项开关（置顶、失焦隐藏、自动复制、截图识别优先速度，其中失焦隐藏默认开）、开机自启。
+**设置项**：引擎（内置 GGUF / 接口）、模型路径、GPU 层数、上下文长度、线程数、最大输出 token、温度、译文候选条数、翻译领域（列表 / 名称 / 提示词）、术语库（总开关 / 管理入口）、接口地址 / 模型名 / API Key、三组快捷键、四项开关（置顶、失焦隐藏、自动复制、截图识别优先速度，其中失焦隐藏默认开）、开机自启。
 
 ## 浏览器接口（Chrome 扩展）
 
@@ -155,8 +168,10 @@ curl -s -X POST http://127.0.0.1:5180/v1/translate/batch \
 // 批量响应：translations 与请求 segments 一一对应，空串原样留在原位
 { "translations": ["...","..."], "source": "en", "target": "zh",
   "stats": { "firstTokenMs": 217, "tokens": 104, "totalMs": 3032, "tokensPerSecond": 36.9 },
-  "degraded": false }
+  "degraded": false, "glossaryHits": 2 }
 ```
+
+`glossaryHits` 是术语库命中数（整句预设命中记 1；句中术语按注入条数算；0 表示没用到术语库）。接口和主窗口共用同一套 `TranslationService`，所以按请求的 `domain` 自动套用该领域下已启用的术语库。
 
 字段缺省：`source` 不填按 `auto`，`target` 不填按设置里的目标语言，`domain` 不填（或传了不存在的 id）按设置里的当前领域——扩展「跟随全局」就是把 health 里的 `domain` 原样带回来。领域只影响系统提示词，接口行为和以前完全一致。候选数固定按 1 条生成——页面上只显示一条，多生成两条纯属白烧 token。
 
@@ -341,6 +356,8 @@ LocalLingo.exe --candidates
 
 界面排版的自检是 `LocalLingo.exe --uitest`：真跑一次翻译，把主窗口截图存成 `uitest.png`、设置窗口存成 `uitest-settings.png`，用来核对候选行的间距与选中态。
 
+术语库的自检是 `LocalLingo.exe --glossarytest`（不需要模型）：跑一遍整句 / 句中 / 反向 / 词边界 / 领域隔离的匹配用例、系统提示拼接、CSV / TSV / TXT / JSON / GBK 导入与 CSV 导出往返，结果写到 `glossarytest.log`，同时把术语库管理窗口截成 `glossarytest.png`。最后一行 `RESULT: PASS` 表示全过。
+
 ## 配置与数据
 
 都在 `%AppData%\LocalLingo\`：
@@ -348,6 +365,7 @@ LocalLingo.exe --candidates
 | 文件 | 内容 |
 | --- | --- |
 | `settings.json` | 全部设置（模型路径、推理参数、快捷键、语言对等） |
+| `glossaries.json` | 全部术语库（归属领域、启用状态、术语对照），术语库管理窗口的改动即时写盘 |
 | `history.json` | 翻译历史（全量保存，可在历史窗口里单条删除） |
 | `error.log` | 未处理异常日志 |
 | `bench.log` | `--bench` 的后端与速度结果 |
@@ -355,6 +373,7 @@ LocalLingo.exe --candidates
 | `candidates.log` | `--candidates` 的多候选取样结果 |
 | `candidate-split.log` | 长文本被模型按段落切给多个编号、已合并为一条译文时的现场 |
 | `uitest.log` / `uitest.png` / `uitest-settings.png` | `--uitest` 的界面自检日志与截图 |
+| `glossarytest.log` / `glossarytest.png` | `--glossarytest` 的术语库自检日志（匹配 / 提示词 / 导入导出）与管理窗口截图 |
 | `selection.log` | 划词取词的排查记录（前台窗口、是否管理员、耗时） |
 | `backend.log` | 每次加载模型前记录选中的后端与库路径 |
 | `model.log` | 模型元数据异常（如伪 EOS 指向普通文本 token）时的记录 |
@@ -365,8 +384,9 @@ LocalLingo.exe --candidates
 ## 项目结构
 
 ```
-Models/            AppSettings（设置模型）、TranslationDomain（领域 + 内置提示词）、HistoryItem
+Models/            AppSettings（设置模型）、TranslationDomain（领域 + 内置提示词）、Glossary（术语库 + 术语条目）、HistoryItem
 Services/          SettingsService / HistoryService / HotkeyService（多组热键槽）/ AutoStart
+                   GlossaryService（术语库存储，glossaries.json）/ GlossaryFile（术语表 CSV / TSV / TXT / JSON 导入导出）
                    OcrService（PaddleOCR 识别）/ SelectionService（划词取词）
                    ClipboardService（纯 Win32 剪贴板）/ MemoryTrimmer / ScreenHelper / SpeechService
                    NativeBackend（后端选择 + 原生库锁定）/ GgufReader（读头部层数）
@@ -377,11 +397,12 @@ Services/Translation/
                    LlamaSharpEngine          内置 GGUF 推理（LLamaSharp + StatelessExecutor）
                    OpenAiCompatibleEngine    OpenAI 兼容接口（SSE 流式）
                    TranslationService        引擎调度、语言判定、串行排队、批量合并
-                   PromptBuilder             提示词（领域指令 / 混元 MT 格式 / 多候选编号格式 / 网页批量编号格式）
+                   PromptBuilder             提示词（领域指令 + 术语表 / 混元 MT 格式 / 多候选编号格式 / 网页批量编号格式）
+                   GlossaryMatcher           术语库匹配（整句精确命中、句中词边界匹配、正反向通用）
                    CandidateParser           把流式的编号列表拆成多条候选，只让第一条边生成边显示；识别并合并「分段冒充候选」
                    BatchParser               把网页批量输出按 [n] 拆回段落，对不上就报失败
                    NativeLog                 抓取加载期原生日志，校准实际 offload 层数
-Views/             MainWindow（浮窗）/ SettingsWindow / HistoryWindow / ScreenshotWindow
+Views/             MainWindow（浮窗）/ SettingsWindow / HistoryWindow / GlossaryWindow（术语库管理）/ ScreenshotWindow
                    TrayMenuWindow（托盘右键菜单，自绘以贴合深色主题）
 extension/         Chrome 扩展（MV3）：manifest + service worker + content script + popup
 extension/test/    端到端自测脚手架（CDP 驱动无头 Chrome，见该目录的 README）
@@ -469,4 +490,6 @@ Windows 剪贴板是全局独占资源。早期版本走 WPF 的 `Clipboard` API
 - 语言自动识别是启发式的（按字符集判断），混排文本可能被判成主要语言
 - 截图选区按主显示器的缩放比例换算坐标；多显示器且各屏缩放比例不同时，副屏上的选区可能偏移几个像素
 - 历史记录不设上限，但每次新增都会整体重写 `history.json`，条目上千后写入会变慢
+- 术语库按「当前领域」精确匹配，没有跨领域继承；术语表注入提示词的单次上限 32 条（长词优先），给模型看的是「建议译法」——专用小模型偶尔不听话，重要内容可在译文出来后对照标题上的「术语×N」检查
+- 浏览器扩展的译文缓存键不含术语库版本，改了术语库后已缓存的页面段落要等扩展缓存刷新 / 清缓存才会用上新译法
 - 只在 Windows 上测试；路径、SAPI 朗读、开机自启、托盘均为 Windows 专属

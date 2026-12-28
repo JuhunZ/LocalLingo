@@ -14,18 +14,24 @@ public sealed record TranslationResult(
     string SourceLanguage,
     string TargetLanguage,
     TranslationStats Stats,
-    bool Segmented = false)
+    bool Segmented = false,
+    bool FromGlossary = false,
+    IReadOnlyList<GlossaryMatch>? GlossaryHits = null)
 {
     public bool HasAlternatives => Candidates.Count > 1;
+
+    /// <summary>命中的术语条数：整句命中记 1 条（<see cref="FromGlossary"/>），句中命中是注入提示词的术语数。</summary>
+    public int GlossaryHitCount => GlossaryHits?.Count ?? 0;
 }
 
-/// <summary>批量翻译的结果。<see cref="Degraded"/> 表示编号没对上、已经退回逐段翻译。</summary>
+/// <summary>批量翻译的结果。<see cref="Degraded"/> 表示编号没对上、已经退回逐段翻译；<see cref="GlossaryHits"/> 是命中术语库的条数。</summary>
 public sealed record BatchTranslationResult(
     IReadOnlyList<string> Translations,
     string SourceLanguage,
     string TargetLanguage,
     TranslationStats Stats,
-    bool Degraded);
+    bool Degraded,
+    int GlossaryHits = 0);
 
 /// <summary>一次翻译的耗时指标。首字延迟从「模型就绪后开始推理」算起，不含模型加载。</summary>
 public sealed record TranslationStats(long FirstTokenMs, int Tokens, long TotalMs)
@@ -58,6 +64,7 @@ public sealed class TranslationService : IDisposable
 {
     private readonly LlamaSharpEngine _local;
     private readonly OpenAiCompatibleEngine _remote;
+    private readonly GlossaryService? _glossaries;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     /// <summary>单次批量请求允许的最大段数，超过就拆成多次。</summary>
@@ -65,12 +72,17 @@ public sealed class TranslationService : IDisposable
 
     public AppSettings Settings { get; private set; }
 
-    public TranslationService(AppSettings settings)
+    public TranslationService(AppSettings settings, GlossaryService? glossaries = null)
     {
         Settings = settings;
+        _glossaries = glossaries;
         _local = new LlamaSharpEngine(settings);
         _remote = new OpenAiCompatibleEngine(settings);
     }
+
+    /// <summary>本次请求可用的术语库快照（全局开关关掉或没有术语库服务时为空）。</summary>
+    private List<Glossary> ActiveGlossaries() =>
+        Settings.GlossaryEnabled && _glossaries != null ? _glossaries.Snapshot() : new List<Glossary>();
 
     public bool IsModelLoaded => _local.IsLoaded;
 
@@ -112,10 +124,24 @@ public sealed class TranslationService : IDisposable
         int? candidateCount = null, string? domainId = null, Action? onRestart = null)
     {
         var (source, target) = ResolveLanguages(text, sourceCode, targetCode);
+        var domain = Settings.DomainFor(domainId);
+        var glossaries = ActiveGlossaries();
+
+        // 整段原文就是术语库里的词条（或其译文）：直接用预设译法，不排队、不启动模型
+        var exact = GlossaryMatcher.Exact(glossaries, domain.Id, text);
+        if (exact != null)
+        {
+            onDelta?.Invoke(exact.Target);
+            return new TranslationResult(exact.Target, new[] { exact.Target }, source, target,
+                new TranslationStats(0, 0, 0), FromGlossary: true, GlossaryHits: new[] { exact });
+        }
+
+        // 句中出现的术语：注入系统提示，要求模型按给定译法来
+        var glossaryMatches = GlossaryMatcher.Matches(glossaries, domain.Id, text);
 
         var count = NormalizeCandidateCount(candidateCount ?? Settings.CandidateCount);
         var userPrompt = PromptBuilder.UserPrompt(LanguageCatalog.PromptName(target), text, count);
-        var systemPrompt = SystemPromptFor(source, target, domainId);
+        var systemPrompt = SystemPromptFor(domain, source, target, glossaryMatches);
 
         // 记录已经流给界面的内容：分段合并后要补发剩余部分，让补译期间界面先显示完整译文
         var streamed = new System.Text.StringBuilder();
@@ -144,7 +170,8 @@ public sealed class TranslationService : IDisposable
                 await RunAsync(fallbackPrompt, 1, null, onDelta, status, cancellationToken, systemPrompt)
                     .ConfigureAwait(false);
 
-            return new TranslationResult(plain, new[] { plain }, source, target, plainStats);
+            return new TranslationResult(plain, new[] { plain }, source, target, plainStats,
+                GlossaryHits: glossaryMatches);
         }
 
         if (count > 1 && segmented && candidates.Count < count)
@@ -167,7 +194,8 @@ public sealed class TranslationService : IDisposable
                 .ConfigureAwait(false);
         }
 
-        return new TranslationResult(candidates[0], candidates, source, target, stats, segmented);
+        return new TranslationResult(candidates[0], candidates, source, target, stats, segmented,
+            GlossaryHits: glossaryMatches);
     }
 
     /// <summary>
@@ -219,13 +247,11 @@ public sealed class TranslationService : IDisposable
         return (list, stats with { Tokens = tokens, TotalMs = totalMs });
     }
 
-    /// <summary>本次请求该用哪段系统提示：当前（或指定）领域 + 语言对。</summary>
-    private string SystemPromptFor(string source, string target, string? domainId)
-    {
-        var domain = Settings.DomainFor(domainId);
-        return PromptBuilder.SystemPromptFor(domain, LanguageCatalog.PromptName(source),
-            LanguageCatalog.PromptName(target));
-    }
+    /// <summary>本次请求该用哪段系统提示：领域指令 + 语言对 + 命中术语表（无命中时和原来完全一致）。</summary>
+    private static string SystemPromptFor(TranslationDomain domain, string source, string target,
+        IReadOnlyList<GlossaryMatch> glossary) =>
+        PromptBuilder.SystemPromptFor(domain, LanguageCatalog.PromptName(source),
+            LanguageCatalog.PromptName(target), glossary);
 
     /// <summary>
     /// 批量翻译（网页扩展的主力接口）。一次 prompt 里按 [n] 编号塞多段，
@@ -250,49 +276,102 @@ public sealed class TranslationService : IDisposable
         }
 
         var watch = Stopwatch.StartNew();
+        var domain = Settings.DomainFor(domainId);
+        var glossaries = ActiveGlossaries();
 
-        if (segments.Count == 1)
+        // 先挑出整段就等于术语条目的段落：这些直接回预设译法，剩下的才发给模型
+        var output = new string?[segments.Count];
+        var pendingIndexes = new List<int>(segments.Count);
+        var pendingTexts = new List<string>(segments.Count);
+        var presetHits = 0;
+
+        for (var i = 0; i < segments.Count; i++)
         {
-            var single = await TranslateAsync(segments[0], source, target, null, status, cancellationToken, 1, domainId)
-                .ConfigureAwait(false);
-            return new BatchTranslationResult(new[] { single.Text }, single.SourceLanguage, single.TargetLanguage,
-                single.Stats, false);
+            var exact = GlossaryMatcher.Exact(glossaries, domain.Id, segments[i]);
+            if (exact != null)
+            {
+                output[i] = exact.Target;
+                presetHits++;
+            }
+            else
+            {
+                pendingIndexes.Add(i);
+                pendingTexts.Add(segments[i]);
+            }
         }
 
-        var prompt = PromptBuilder.BatchPrompt(LanguageCatalog.PromptName(target), segments);
-        var systemPrompt = SystemPromptFor(source, target, domainId);
+        // 整批都被术语库接住了，模型完全不用动
+        if (pendingTexts.Count == 0)
+        {
+            watch.Stop();
+            return new BatchTranslationResult(output.Select(v => v ?? "").ToList(), source, target,
+                new TranslationStats(0, 0, watch.ElapsedMilliseconds), false, presetHits);
+        }
+
+        if (pendingTexts.Count == 1)
+        {
+            var single = await TranslateAsync(pendingTexts[0], source, target, null, status, cancellationToken, 1, domain.Id)
+                .ConfigureAwait(false);
+            output[pendingIndexes[0]] = single.Text;
+
+            if (presetHits == 0)
+            {
+                return new BatchTranslationResult(new[] { single.Text }, single.SourceLanguage, single.TargetLanguage,
+                    single.Stats, false, single.GlossaryHitCount);
+            }
+
+            return new BatchTranslationResult(output.Select(v => v ?? "").ToList(), single.SourceLanguage,
+                single.TargetLanguage, single.Stats, false, presetHits + single.GlossaryHitCount);
+        }
+
+        var prompt = PromptBuilder.BatchPrompt(LanguageCatalog.PromptName(target), pendingTexts);
+        var glossaryMatches = GlossaryMatcher.Matches(glossaries, domain.Id, string.Join("\n", pendingTexts));
+        var systemPrompt = SystemPromptFor(domain, source, target, glossaryMatches);
 
         // 输出长度基本跟着原文走（中文译文接近原文字数），按字符数估上限：
         // 少了会被截断成「只回了一半段落」，多了白占上下文
         var totalChars = 0;
-        foreach (var segment in segments) totalChars += segment.Length;
+        foreach (var segment in pendingTexts) totalChars += segment.Length;
         var maxTokens = Math.Clamp((int)(totalChars * 1.5) + 96, 512, 8192);
 
         var (raw, _, stats, _) = await RunAsync(prompt, 1, maxTokens, null, status, cancellationToken, systemPrompt)
             .ConfigureAwait(false);
 
-        var parsed = BatchParser.Parse(raw, segments.Count);
+        var parsed = BatchParser.Parse(raw, pendingTexts.Count);
         if (parsed != null)
         {
-            return new BatchTranslationResult(parsed, source, target, stats, false);
+            for (var i = 0; i < pendingIndexes.Count; i++) output[pendingIndexes[i]] = parsed[i];
+
+            return new BatchTranslationResult(output.Select(v => v ?? "").ToList(), source, target, stats, false,
+                presetHits + glossaryMatches.Count);
         }
 
         // 编号没对上：宁可慢，也不能把错位的译文贴到错的段落上
-        LogBatchFailure(segments.Count, raw);
+        LogBatchFailure(pendingTexts.Count, raw);
 
         var fallback = new string[segments.Count];
         var tokens = 0;
+        var hits = 0;
         for (var i = 0; i < segments.Count; i++)
         {
-            var one = await TranslateAsync(segments[i], source, target, null, status, cancellationToken, 1, domainId)
+            // 已经由术语库给出预设译文的段落不用再发模型
+            if (output[i] is { } preset)
+            {
+                fallback[i] = preset;
+                hits++;
+                continue;
+            }
+
+            var one = await TranslateAsync(segments[i], source, target, null, status, cancellationToken, 1, domain.Id)
                 .ConfigureAwait(false);
             fallback[i] = one.Text;
             tokens += one.Stats.Tokens;
+            hits += one.GlossaryHitCount;
         }
 
         watch.Stop();
         return new BatchTranslationResult(fallback, source, target,
-            new TranslationStats(stats.TotalMs, tokens, watch.ElapsedMilliseconds), true);
+            new TranslationStats(stats.TotalMs, tokens, watch.ElapsedMilliseconds), true, hits);
     }
 
     /// <summary>

@@ -24,6 +24,7 @@ public partial class MainWindow : Window
     private readonly HotkeyService _hotkey = new();
     private readonly SpeechService _speech = new();
     private HistoryWindow? _historyWindow;
+    private GlossaryWindow? _glossaryWindow;
     private HotkeyService.Slot? _translateSlot;
     private HotkeyService.Slot? _screenshotSlot;
     private HotkeyService.Slot? _selectionSlot;
@@ -85,6 +86,7 @@ public partial class MainWindow : Window
         UpdateLanguageLabels();
         UpdateEngineBar();
         UpdateDomainBar();
+        UpdateGlossaryBar();
         UpdatePinState();
         UpdatePlaceholder();
 
@@ -188,6 +190,7 @@ public partial class MainWindow : Window
         if (MenuPopup.IsOpen) MenuPopup.IsOpen = false;
         if (IsVisible) Hide();
         if (_historyWindow?.IsVisible == true) _historyWindow.Hide();
+        if (_glossaryWindow?.IsVisible == true) _glossaryWindow.Hide();
     }
 
     /// <summary>设置窗口等模态对话框（不含历史窗口）开着时，失焦不隐藏。</summary>
@@ -195,7 +198,7 @@ public partial class MainWindow : Window
     {
         foreach (Window window in Application.Current.Windows)
         {
-            if (window == this || window == _historyWindow) continue;
+            if (window == this || window == _historyWindow || window == _glossaryWindow) continue;
             if (window.IsVisible && window.Owner == this) return true;
         }
 
@@ -593,11 +596,31 @@ public partial class MainWindow : Window
             ResultBox.Opacity = 1;
             _pendingClear = false;
             _lastResult = result.Text;
-            _lastResultHeader = $"译文 · {LanguageCatalog.Display(result.TargetLanguage)}{DomainSuffix()}";
+
+            var glossaryHits = result.GlossaryHits ?? Array.Empty<GlossaryMatch>();
+            _lastResultHeader = $"译文 · {LanguageCatalog.Display(result.TargetLanguage)}{DomainSuffix()}{GlossarySuffix(result)}";
             ResultHeader.Text = _lastResultHeader;
+            ResultHeader.ToolTip = glossaryHits.Count > 0 ? GlossaryTooltip(glossaryHits) : null;
+
             ShowCandidates(result.Candidates);
-            ShowStats(result.Stats);
-            SetStatus(null);
+
+            if (result.FromGlossary)
+            {
+                // 整句命中术语库：译文直接来自预设，没有经过模型，不显示首字 / 速度
+                ResultStats.Text = "术语库预设";
+                ResultStats.ToolTip = GlossaryTooltip(glossaryHits);
+                ResultStats.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                ShowStats(result.Stats);
+            }
+
+            SetStatus(result.FromGlossary
+                ? $"命中术语库预设：「{glossaryHits[0].Source}」→「{glossaryHits[0].Target}」"
+                : glossaryHits.Count > 0
+                    ? $"已按术语库固定 {glossaryHits.Count} 条术语的译法"
+                    : null);
 
             App.History.Add(new HistoryItem
             {
@@ -664,6 +687,7 @@ public partial class MainWindow : Window
         ResultBox.Text = string.Empty;
         ResultBox.Opacity = 1;
         ResultHeader.Text = "翻译中…";
+        ResultHeader.ToolTip = null;
     }
 
     private void FlushBuffer()
@@ -695,6 +719,7 @@ public partial class MainWindow : Window
         ResultBox.Opacity = 1;
         ResultStats.Text = string.Empty;
         ResultStats.Visibility = Visibility.Collapsed;
+        ResultHeader.ToolTip = null;
         ResultCard.Visibility = Visibility.Collapsed;
         ClearCandidates();
         SetStatus(null);
@@ -890,6 +915,7 @@ public partial class MainWindow : Window
         if (items.Count == 0) items.Add(new MenuItem("（还没有领域）", false, () => { }));
 
         items.Add(new MenuItem("管理翻译领域…", false, () => SettingsButton_Click(sender, new RoutedEventArgs())));
+        items.Add(new MenuItem("管理术语库…", false, OpenGlossary));
         ShowMenu(DomainButton, items);
     }
 
@@ -902,9 +928,119 @@ public partial class MainWindow : Window
         _settings.ActiveDomainId = domain.Id;
         SettingsService.Save(_settings);
         UpdateDomainBar();
+        UpdateGlossaryBar();
 
         // 顶栏胶囊已经换成新领域；重译时状态行会被清掉，不再单独弹提示
         _ = TranslateAsync(force: true);
+    }
+
+    // ================= 术语库 =================
+
+    /// <summary>译文标题上的术语库标记：整句预设命中显示「术语库」，句中注入术语显示「术语×N」。</summary>
+    private static string GlossarySuffix(TranslationResult result)
+    {
+        if (result.FromGlossary) return " · 术语库";
+        var hits = result.GlossaryHits?.Count ?? 0;
+        return hits > 0 ? $" · 术语×{hits}" : "";
+    }
+
+    private static string GlossaryTooltip(IReadOnlyList<GlossaryMatch> hits)
+    {
+        var sb = new StringBuilder("术语库命中：");
+        foreach (var hit in hits.Take(12))
+        {
+            sb.AppendLine().Append(hit.Source).Append(" → ").Append(hit.Target);
+        }
+
+        if (hits.Count > 12) sb.AppendLine().Append($"… 共 {hits.Count} 条");
+        return sb.ToString();
+    }
+
+    /// <summary>顶栏「术语」胶囊：显示当前领域已启用术语库的有效条数，没有命中能力时压暗。</summary>
+    private void UpdateGlossaryBar()
+    {
+        var domain = _settings.ActiveDomain;
+        var mine = App.Glossaries.Snapshot().Where(g => g.DomainId == domain.Id).ToList();
+        var enabled = mine.Where(g => g.Enabled).ToList();
+        var termCount = enabled.Sum(g => g.Terms.Count(t => t.IsUsable));
+        var active = _settings.GlossaryEnabled && termCount > 0;
+
+        GlossaryButton.Content = new TextBlock
+        {
+            Text = termCount > 0 ? $"术语 {termCount}" : "术语",
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (Brush)FindResource(active ? "AccentBrush" : "TextMutedBrush")
+        };
+
+        var tip = new StringBuilder();
+        tip.Append($"术语库 · {domain.Name}：{mine.Count} 个库，{enabled.Count} 个启用，{termCount} 条术语");
+        if (!_settings.GlossaryEnabled) tip.Append("（设置里的术语库总开关已关闭）");
+        tip.AppendLine().Append("点击切换当前领域的术语库，或打开管理窗口");
+        GlossaryButton.ToolTip = tip.ToString();
+    }
+
+    private void GlossaryButton_Click(object sender, RoutedEventArgs e)
+    {
+        var domain = _settings.ActiveDomain;
+        var mine = App.Glossaries.Snapshot().Where(g => g.DomainId == domain.Id).ToList();
+
+        var items = new List<MenuItem>();
+        foreach (var glossary in mine)
+        {
+            var id = glossary.Id;
+            items.Add(new MenuItem($"{glossary.Name}（{glossary.Terms.Count(t => t.IsUsable)}）",
+                glossary.Enabled, () => ToggleGlossary(id)));
+        }
+
+        if (mine.Count == 0) items.Add(new MenuItem("（当前领域还没有术语库）", false, () => { }));
+
+        items.Add(new MenuItem("管理术语库…", false, OpenGlossary));
+        ShowMenu(GlossaryButton, items);
+    }
+
+    /// <summary>顶栏菜单里点某个术语库：切换启用状态，立刻按新配置重译。</summary>
+    private void ToggleGlossary(string id)
+    {
+        var all = App.Glossaries.Snapshot();
+        var glossary = all.FirstOrDefault(g => g.Id == id);
+        if (glossary == null) return;
+
+        glossary.Enabled = !glossary.Enabled;
+        App.Glossaries.ReplaceAll(all);
+        UpdateGlossaryBar();
+        SetStatus($"术语库「{glossary.Name}」已{(glossary.Enabled ? "启用" : "停用")}");
+
+        if (InputBox.Text.Trim().Length > 0) _ = TranslateAsync(force: true);
+    }
+
+    /// <summary>打开术语库管理窗口（顶栏菜单、托盘、设置窗口共用；非模态，像历史窗口一样挂在主窗口旁边）。</summary>
+    public void OpenGlossary()
+    {
+        if (_glossaryWindow != null)
+        {
+            if (_glossaryWindow.WindowState == WindowState.Minimized) _glossaryWindow.WindowState = WindowState.Normal;
+
+            _glossaryWindow.Show();
+            _glossaryWindow.Activate();
+            return;
+        }
+
+        var window = new GlossaryWindow(_settings.Domains, _settings.ActiveDomainId);
+        if (IsVisible) window.Owner = this;
+        else window.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        window.Topmost = Topmost;
+
+        // 关掉管理窗口后刷新顶栏计数；术语改过了，把当前输入按新术语重译一遍
+        window.Closed += (_, _) =>
+        {
+            _glossaryWindow = null;
+            UpdateGlossaryBar();
+            if (InputBox.Text.Trim().Length > 0) _ = TranslateAsync(force: true);
+        };
+
+        _glossaryWindow = window;
+        window.Show();
     }
 
     private void SwapButton_Click(object sender, RoutedEventArgs e)
@@ -997,6 +1133,11 @@ public partial class MainWindow : Window
         if (window.ShowDialog() == true && window.Result != null)
         {
             ApplySettings(window.Result);
+        }
+        else
+        {
+            // 术语库可能在设置窗口里被「管理术语库…」改过，取消设置也要刷新顶栏计数
+            UpdateGlossaryBar();
         }
     }
 
@@ -1187,6 +1328,7 @@ public partial class MainWindow : Window
         UpdateLanguageLabels();
         UpdateEngineBar();
         UpdateDomainBar();
+        UpdateGlossaryBar();
         UpdatePinState();
         ApplyTopmost();
         ReloadHotkey();

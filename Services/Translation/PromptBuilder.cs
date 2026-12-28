@@ -76,20 +76,47 @@ public static class PromptBuilder
     }
 
     /// <summary>
-    /// 实际使用的系统提示：基础提示 + 领域指令。
+    /// 实际使用的系统提示：基础提示 + 领域指令 + 术语表。
     /// 领域指令里 <c>{source}</c> / <c>{target}</c> 换成语言英文名，方便用户写「把 {source} 译成 {target} 时…」。
-    /// 没有领域（或提示词为空）时就是原来的 <see cref="SystemPrompt"/>，行为完全不变。
+    /// 没有领域（或提示词为空）时就是原来的 <see cref="SystemPrompt"/>，行为完全不变；
+    /// 术语表只在传入非空时追加，没有命中术语的请求和以前一模一样。
     /// </summary>
-    public static string SystemPromptFor(TranslationDomain? domain, string sourceName = "auto", string targetName = "")
+    public static string SystemPromptFor(TranslationDomain? domain, string sourceName = "auto", string targetName = "",
+        IReadOnlyList<GlossaryMatch>? glossary = null)
     {
-        if (domain is null || string.IsNullOrWhiteSpace(domain.Prompt)) return SystemPrompt;
+        var prompt = SystemPrompt;
 
-        var rules = domain.Prompt
-            .Replace("{source}", sourceName, StringComparison.OrdinalIgnoreCase)
-            .Replace("{target}", targetName, StringComparison.OrdinalIgnoreCase)
-            .Trim();
+        if (domain is not null && !string.IsNullOrWhiteSpace(domain.Prompt))
+        {
+            var rules = domain.Prompt
+                .Replace("{source}", sourceName, StringComparison.OrdinalIgnoreCase)
+                .Replace("{target}", targetName, StringComparison.OrdinalIgnoreCase)
+                .Trim();
 
-        return rules.Length == 0 ? SystemPrompt : SystemPrompt + "\n\n" + rules;
+            if (rules.Length > 0) prompt += "\n\n" + rules;
+        }
+
+        if (glossary is { Count: > 0 }) prompt += "\n\n" + GlossaryBlock(glossary);
+
+        return prompt;
+    }
+
+    /// <summary>
+    /// 术语表段落：告诉模型这些词必须按给定的译法来，不要意译、不要改写。
+    /// 只列出原文里实际出现过的术语（由 <see cref="GlossaryMatcher"/> 筛过），长度随命中数线性增长。
+    /// </summary>
+    public static string GlossaryBlock(IReadOnlyList<GlossaryMatch> terms)
+    {
+        var sb = new StringBuilder();
+        sb.Append("Terminology (mandatory: for each term below, always use the required translation exactly as given, ")
+          .Append("instead of any other rendering, and keep it consistent throughout the translation):\n");
+
+        foreach (var term in terms)
+        {
+            sb.Append("- ").Append(term.Source).Append(" => ").Append(term.Target).Append('\n');
+        }
+
+        return sb.ToString().TrimEnd();
     }
 
     /// <summary>模型没有内置 chat 模板时的兜底提示词。</summary>

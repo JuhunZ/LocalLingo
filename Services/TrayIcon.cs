@@ -54,6 +54,9 @@ public sealed class TrayIcon : IDisposable
     /// <summary>菜单里的「翻译历史」。</summary>
     public event Action? HistoryRequested;
 
+    /// <summary>菜单里的「术语库」。</summary>
+    public event Action? GlossaryRequested;
+
     /// <summary>菜单里的「设置…」。</summary>
     public event Action? SettingsRequested;
 
@@ -185,6 +188,7 @@ public sealed class TrayIcon : IDisposable
         {
             TrayMenuEntry.Item("打开主界面", () => OpenRequested?.Invoke(), isDefault: true),
             TrayMenuEntry.Item("翻译历史", () => HistoryRequested?.Invoke()),
+            TrayMenuEntry.Item("术语库", () => GlossaryRequested?.Invoke()),
             TrayMenuEntry.Item("设置…", () => SettingsRequested?.Invoke()),
             TrayMenuEntry.Separator(),
             TrayMenuEntry.Item("开机自启", ToggleAutoStart, isChecked: autoStart),

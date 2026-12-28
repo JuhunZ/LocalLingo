@@ -285,7 +285,7 @@ public sealed class LocalApiServer
             domainId: settings.DomainFor(request.Domain).Id).ConfigureAwait(false);
 
         return Results.Json(new TranslateResponse(result.Text, result.SourceLanguage, result.TargetLanguage,
-            StatsResponse.From(result.Stats)));
+            StatsResponse.From(result.Stats), result.GlossaryHitCount));
     }
 
     private async Task<IResult> HandleBatchAsync(HttpContext ctx)
@@ -350,7 +350,7 @@ public sealed class LocalApiServer
         }
 
         return Results.Json(new BatchResponse(output, result.SourceLanguage, result.TargetLanguage,
-            StatsResponse.From(result.Stats), result.Degraded));
+            StatsResponse.From(result.Stats), result.Degraded, result.GlossaryHits));
     }
 
     private static string Normalize(string? value, string fallback) =>
