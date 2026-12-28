@@ -357,6 +357,7 @@ LocalLingo.exe --candidates
 | `uitest.log` / `uitest.png` / `uitest-settings.png` | `--uitest` 的界面自检日志与截图 |
 | `selection.log` | 划词取词的排查记录（前台窗口、是否管理员、耗时） |
 | `backend.log` | 每次加载模型前记录选中的后端与库路径 |
+| `model.log` | 模型元数据异常（如伪 EOS 指向普通文本 token）时的记录 |
 | `batch.log` | 网页批量翻译编号解析失败时的原始输出（只在降级时追加） |
 
 删除 `settings.json` 即恢复默认。
@@ -453,6 +454,9 @@ Windows 剪贴板是全局独占资源。早期版本走 WPF 的 `Clipboard` API
 
 **译文里出现多余解释**
 说明模型不是翻译专用模型。用混元 MT 系列，或把设置里的温度降到 0.1–0.2。
+
+**原文里有 `$` 时只翻到了 `$` 前面那几个词**
+个别 GGUF 转换版把 `tokenizer.ggml.eos_token_id` 错写成普通文本 token 的 id（比如 Hy-MT2-7B 的某个转换版写成 3，而 id 3 正好是 `$`），llama.cpp 生成到 `$` 就当成 EOS 停住。加载模型时会检查 EOS 是否指向普通文本 token，是的话生成时忽略这个伪 EOS、只认真正的控制型结束符，`$变量名` 会完整保留并继续翻完；记录在 `model.log`。
 
 ## 已知限制
 

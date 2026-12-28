@@ -1,7 +1,10 @@
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text;
 using LLama;
 using LLama.Common;
+using LLama.Exceptions;
+using LLama.Native;
 using LLama.Sampling;
 using LLama.Transformers;
 using LocalLingo.Models;
@@ -14,6 +17,8 @@ public sealed class LlamaSharpEngine : ITranslationEngine
     private readonly SemaphoreSlim _loadLock = new(1, 1);
     private LLamaWeights? _weights;
     private StatelessExecutor? _executor;
+    private ModelParams? _contextParams;
+    private int? _bogusEosToken;
     private bool _templateAvailable = true;
     private string _signature = "";
     private AppSettings _settings;
@@ -106,7 +111,7 @@ public sealed class LlamaSharpEngine : ITranslationEngine
                         ApplyTemplate = false
                     };
 
-                    return (weights, executor, hasTemplate);
+                    return (weights, executor, hasTemplate, cp);
                 }
                 catch
                 {
@@ -117,7 +122,10 @@ public sealed class LlamaSharpEngine : ITranslationEngine
 
             _weights = loaded.weights;
             _executor = loaded.executor;
+            _contextParams = loaded.cp;
             _templateAvailable = loaded.hasTemplate;
+            _bogusEosToken = DetectBogusEos(_weights);
+            if (_bogusEosToken is { } bogusEos) LogBogusEos(bogusEos);
             _signature = signature;
 
             // 权重已经进显存，mmap 读过的模型文件页可以还给系统了（实测能省 400 MB 左右）
@@ -174,7 +182,11 @@ public sealed class LlamaSharpEngine : ITranslationEngine
 
         var builder = new StringBuilder();
 
-        await foreach (var token in executor.InferAsync(prompt, inferenceParams, cancellationToken))
+        var stream = _bogusEosToken is { } bogusEos
+            ? InferIgnoringEosAsync(prompt, inferenceParams, bogusEos, cancellationToken)
+            : executor.InferAsync(prompt, inferenceParams, cancellationToken);
+
+        await foreach (var token in stream)
         {
             cancellationToken.ThrowIfCancellationRequested();
             builder.Append(token);
@@ -233,6 +245,150 @@ public sealed class LlamaSharpEngine : ITranslationEngine
         return t;
     }
 
+    /// <summary>
+    /// 找出「EOS 指向普通文本 token」的坏元数据。Hy-MT2-7B 的个别 GGUF 转换版把
+    /// tokenizer.ggml.eos_token_id 写成了 3——而 id 3 是普通文本 token "$"。
+    /// llama.cpp 生成到 "$" 就当遇到 EOS 停住，表现是原文里有 $变量名 时只译了开头几个词。
+    /// 正常模型的 EOS 是控制类特殊 token（&lt;|eos|&gt; / &lt;|endoftext|&gt;），不会是普通文本。
+    /// </summary>
+    private static int? DetectBogusEos(LLamaWeights weights)
+    {
+        try
+        {
+            if (weights.Vocab.EOS is not { } eos) return null;
+
+            var attr = eos.GetAttributes(weights.Vocab);
+            var special = (attr & (LLamaTokenAttr.Control | LLamaTokenAttr.UserDefined | LLamaTokenAttr.Unknown)) != 0;
+            return special ? null : (int)eos;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void LogBogusEos(int token)
+    {
+        try
+        {
+            Directory.CreateDirectory(SettingsService.DataDirectory);
+            File.AppendAllText(
+                Path.Combine(SettingsService.DataDirectory, "model.log"),
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 模型元数据的 eos_token_id={token} 指向普通文本 token，" +
+                $"生成时忽略这个伪 EOS，避免译到该字符就提前结束。{Environment.NewLine}");
+        }
+        catch
+        {
+            // 记不上不影响翻译
+        }
+    }
+
+    /// <summary>
+    /// 模型 EOS 元数据写坏时的生成循环：逻辑照搬 LLamaSharp 的 StatelessExecutor，
+    /// 唯一区别是结束判定忽略那个指向普通文本的伪 EOS（也不能用它的 IsEndOfGeneration，它把伪 EOS 当前置条件）。
+    /// 只对检测到坏元数据的模型走这条路，正常模型仍走 StatelessExecutor。
+    /// </summary>
+    private async IAsyncEnumerable<string> InferIgnoringEosAsync(
+        string prompt, InferenceParams inferenceParams, int ignoredEosToken,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var weights = _weights ?? throw new TranslationException("模型尚未加载完成。");
+        var parameters = _contextParams ?? throw new TranslationException("模型尚未加载完成。");
+
+        inferenceParams.SamplingPipeline.Reset();
+
+        using var context = weights.CreateContext(parameters);
+        var decoder = new StreamingTokenDecoder(context)
+        {
+            DecodeSpecialTokens = inferenceParams.DecodeSpecialTokens
+        };
+        var antiprocessor = new AntipromptProcessor(inferenceParams.AntiPrompts);
+        var batch = new LLamaBatch();
+
+        var tokens = context.Tokenize(prompt, addBos: true, special: true).ToList();
+        var initialPromptLength = tokens.Count;
+        var allTokens = new List<LLamaToken>(tokens);
+        var nPast = 0;
+
+        var (decodeResult, _, past) = await context.DecodeAsync(tokens, LLamaSeqId.Zero, batch, nPast, cancellationToken)
+            .ConfigureAwait(false);
+        if (decodeResult != DecodeResult.Ok) throw new LLamaDecodeError(decodeResult);
+        nPast = past;
+
+        var maxTokens = inferenceParams.MaxTokens < 0 ? int.MaxValue : inferenceParams.MaxTokens;
+
+        for (var i = 0; i < maxTokens; i++)
+        {
+            if (cancellationToken.IsCancellationRequested) yield break;
+
+            var id = inferenceParams.SamplingPipeline.Sample(context.NativeHandle, batch.TokenCount - 1);
+            if ((int)id != ignoredEosToken && id.IsEndOfGeneration(weights.Vocab)) yield break;
+
+            decoder.Add(id);
+            var decoded = decoder.Read();
+            if (decoded.Length > 0)
+            {
+                yield return decoded;
+                if (antiprocessor.Add(decoded)) yield break;
+            }
+
+            tokens.Clear();
+            tokens.Add(id);
+
+            if (nPast + tokens.Count >= context.ContextSize)
+            {
+                if (inferenceParams.OverflowStrategy == ContextOverflowStrategy.ThrowException)
+                {
+                    throw new ContextOverflowException();
+                }
+
+                var shouldAddBos = context.Vocab.ShouldAddBOS;
+                var tokensKeep = inferenceParams.TokensKeep;
+                tokensKeep = tokensKeep >= 0 && tokensKeep <= initialPromptLength
+                    ? tokensKeep + Convert.ToInt32(shouldAddBos)
+                    : initialPromptLength;
+
+                var num = nPast - tokensKeep;
+                if (num <= 0)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(inferenceParams),
+                        "Cannot truncate context: TokensKeep exceeds or equals the current context size.");
+                }
+
+                var percentage = Math.Max(0.01f, Math.Min(0.99f, inferenceParams.ContextTruncationPercentage));
+                var val = (int)(num * percentage);
+                val = Math.Max(1, Math.Min(val, num));
+
+                if (context.NativeHandle.MemoryCanShift)
+                {
+                    context.NativeHandle.MemorySequenceRemove(LLamaSeqId.Zero, tokensKeep, tokensKeep + val);
+                    context.NativeHandle.MemorySequenceAdd(LLamaSeqId.Zero, tokensKeep + val, nPast, -val);
+                    nPast -= val;
+                    allTokens.RemoveRange(tokensKeep, val);
+                }
+                else
+                {
+                    allTokens.RemoveRange(tokensKeep, val);
+                    batch.Clear();
+                    context.NativeHandle.MemoryClear();
+
+                    var (refillResult, _, refilledPast) =
+                        await context.DecodeAsync(allTokens, LLamaSeqId.Zero, batch, 0, cancellationToken)
+                            .ConfigureAwait(false);
+                    if (refillResult != DecodeResult.Ok) throw new LLamaDecodeError(refillResult);
+                    nPast = refilledPast;
+                }
+            }
+
+            allTokens.Add(id);
+            batch.Clear();
+            batch.Add(id, nPast++, LLamaSeqId.Zero, logits: true);
+
+            var next = await context.DecodeAsync(batch, cancellationToken).ConfigureAwait(false);
+            if (next != DecodeResult.Ok) throw new LLamaDecodeError(next);
+        }
+    }
+
     public void Unload()
     {
         try
@@ -245,6 +401,8 @@ public sealed class LlamaSharpEngine : ITranslationEngine
         }
 
         _executor = null;
+        _contextParams = null;
+        _bogusEosToken = null;
 
         try
         {
